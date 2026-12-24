@@ -97,7 +97,7 @@ final class ClassCountdown {
         panel.hidesOnDeactivate = false
         // Students should see the countdown in shared screens and recordings.
         panel.sharingType = .readOnly
-        panel.contentView = NSHostingView(rootView: CountdownView(model: model) { [weak self] in self?.stop() })
+        panel.contentView = FirstClickHostingView(rootView: CountdownView(model: model) { [weak self] in self?.stop() })
         self.panel = panel
         return panel
     }

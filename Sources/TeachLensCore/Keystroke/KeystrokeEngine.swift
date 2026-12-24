@@ -28,15 +28,24 @@ struct KeystrokeKey: Equatable, Sendable {
 struct KeystrokeGroup: Equatable, Sendable {
     var keys: [KeystrokeKey]
     var createdAt: TimeInterval
+    /// Stable for as long as this combination's pill is on screen, so older
+    /// pills leaving never make the others re-appear.
+    var id: Int = 0
+
+    /// Whether anything besides modifiers is part of it (⌘C, ⌥ drag).
+    var isComplete: Bool { keys.contains { !KeyName.modifiers.contains($0.name) } }
+
+    var lastActivity: TimeInterval { keys.map(\.lastPressedAt).max() ?? 0 }
 }
 
 /// Which presses start a visible group. Mirrors Keyviz's filter setting.
 enum KeystrokeFilter: String, Codable, CaseIterable, Sendable {
     /// Show everything that is typed.
     case none
-    /// Show only combinations that start with a modifier (shortcuts).
+    /// Show only shortcuts: a key pressed while ⌃, ⌥, ⌘ or fn is held, or ⇧
+    /// with a key that doesn't type a character (⇧Tab, ⇧ click).
     case modifiers
-    /// Show only combinations that start with one of `allowedKeys`.
+    /// Show only keys pressed while one of `allowedKeys` is held.
     case custom
 }
 
@@ -67,6 +76,13 @@ struct KeystrokeEngine: Sendable {
 
     private(set) var pressedKeys: [String] = []
     private(set) var groups: [KeystrokeGroup] = []
+    /// When each held key went down, to notice releases that never arrived.
+    private var pressedSince: [String: TimeInterval] = [:]
+    /// The finished combination a new one is about to replace. It stays on
+    /// screen while only modifiers are down, so ⌘C followed by ⌘V changes the
+    /// pill instead of blinking it away and back.
+    private var previous: KeystrokeGroup?
+    private var nextGroupID = 1
 
     // Mouse state
     private(set) var pressedMouseButton: String?
@@ -83,7 +99,9 @@ struct KeystrokeEngine: Sendable {
 
     mutating func reset() {
         pressedKeys = []
+        pressedSince = [:]
         groups = []
+        previous = nil
         pressedMouseButton = nil
         dragStart = nil
         dragging = false
@@ -94,6 +112,7 @@ struct KeystrokeEngine: Sendable {
     /// Clears what is shown but keeps tracking what is physically held.
     mutating func clearGroups() {
         groups = []
+        previous = nil
     }
 
     // MARK: Keyboard
@@ -103,17 +122,29 @@ struct KeystrokeEngine: Sendable {
         // same in the native listener).
         if pressedKeys.contains(name) { return }
 
-        var pressed = pressedKeys
-        pressed.append(name)
+        let isModifier = KeyName.modifiers.contains(name)
+        // A scroll that was already running belongs to the time before this
+        // modifier; the next wheel step counts as "⌘ scroll".
+        if isModifier { releaseScroll(at: now) }
+
+        pressedKeys.append(name)
+        pressedSince[name] = now
+        let pressed = pressedKeys
 
         // 1. filter
-        if config.filter != .none && ignore(pressed) {
-            pressedKeys = pressed
-            return
-        }
+        if isHidden(name) { return }
 
         let last = groups.count - 1
-        let key = KeystrokeKey(name: name, at: now)
+        var added = [KeystrokeKey(name: name, at: now)]
+        // ⌥ pressed in the middle of a drag makes it an "⌥ drag".
+        if isModifier, pressed.contains(KeyName.drag),
+           last < 0 || !groups[last].keys.contains(where: { $0.name == KeyName.drag }) {
+            added.insert(KeystrokeKey(name: KeyName.drag, at: now), at: 0)
+        }
+        if !config.showHistory, isModifier, last >= 0, groups[last].isComplete,
+           groups[last].keys.allSatisfy({ KeyName.modifiers.contains($0.name) || !pressed.contains($0.name) }) {
+            previous = groups[last]
+        }
 
         // 2. pressed again
         if last >= 0, groups[last].keys.contains(where: { $0.name == name }) {
@@ -122,7 +153,7 @@ struct KeystrokeEngine: Sendable {
                 let groupKeys = groups[last].keys
                     .filter { pressed.contains($0.name) }
                     .map { KeystrokeKey(name: $0.name, at: now) }
-                groups.append(KeystrokeGroup(keys: groupKeys, createdAt: now))
+                append(groupKeys, at: now)
             } else {
                 // Replace mode, or history mode with a single key: bump the count.
                 var groupKeys: [KeystrokeKey] = []
@@ -142,34 +173,52 @@ struct KeystrokeEngine: Sendable {
         }
         // 3. add to group
         else {
-            let createdAt = config.showHistory ? now : 0
-            if pressed.count == 1 || last < 0 {
+            if last < 0 {
+                append(added, at: now)
+            } else if pressed.count == 1 {
                 if config.showHistory {
-                    groups.append(KeystrokeGroup(keys: [key], createdAt: createdAt))
+                    append(added, at: now)
                 } else {
-                    groups = [KeystrokeGroup(keys: [key], createdAt: createdAt)]
+                    // The pill on screen turns into the new combination.
+                    groups = [KeystrokeGroup(keys: added, createdAt: now, id: groups[last].id)]
                 }
             } else if config.showHistory && groups[last].keys.contains(where: { !pressed.contains($0.name) }) {
                 // History mode, partial combination: start a new group with what is still held.
-                var groupKeys = groups[last].keys.filter { pressed.contains($0.name) }
-                groupKeys.append(key)
-                groups.append(KeystrokeGroup(keys: groupKeys, createdAt: createdAt))
+                append(groups[last].keys.filter { pressed.contains($0.name) } + added, at: now)
             } else {
                 // Keys released since (Z in "hold ⌘, Z, then X") are no longer
                 // part of the combination.
                 groups[last].keys.removeAll { !pressed.contains($0.name) }
-                groups[last].keys.append(key)
+                groups[last].keys.append(contentsOf: added)
             }
         }
 
+        if !isModifier {
+            previous = nil
+            // ⌘Tab while dragging a file is "⌘Tab", not "⌘ drag Tab".
+            if KeyDisplayMap.display(for: name).category != .mouse {
+                groups[groups.count - 1].keys.removeAll { $0.name == KeyName.drag }
+            }
+        }
         if config.showHistory && groups.count > max(1, config.maxHistory) {
             groups = Array(groups.suffix(max(1, config.maxHistory)))
         }
-        pressedKeys = pressed
+    }
+
+    /// Adds a group. A modifier that was tapped without completing anything
+    /// (⇧ while typing) gives up its place instead of pushing out a real one.
+    private mutating func append(_ keys: [KeystrokeKey], at now: TimeInterval) {
+        if let last = groups.last, !last.isComplete,
+           !last.keys.contains(where: { pressedKeys.contains($0.name) }) || last.keys.allSatisfy({ key in keys.contains { $0.name == key.name } }) {
+            groups.removeLast()
+        }
+        groups.append(KeystrokeGroup(keys: keys, createdAt: now, id: nextGroupID))
+        nextGroupID += 1
     }
 
     mutating func keyUp(_ name: String, at now: TimeInterval) {
         pressedKeys.removeAll { $0 == name }
+        pressedSince[name] = nil
         let last = groups.count - 1
         if last >= 0, let index = groups[last].keys.firstIndex(where: { $0.name == name }) {
             groups[last].keys[index].lastPressedAt = now
@@ -180,17 +229,62 @@ struct KeystrokeEngine: Sendable {
         pressedKeys.contains(name)
     }
 
-    private func ignore(_ pressed: [String]) -> Bool {
-        guard let first = pressed.first else { return true }
-        if config.extraKeys.contains(CustomShortcut.normalized(first)) { return false }
+    /// Whether the filter hides `name`, judged by what is held together with
+    /// it. The order the keys went down in doesn't matter: fast typists press
+    /// ⌘S before letting go of the previous letter.
+    private func isHidden(_ name: String) -> Bool {
+        if config.extraKeys.contains(CustomShortcut.normalized(name)) { return false }
         switch config.filter {
         case .none:
             return false
         case .modifiers:
-            return !KeyName.modifiers.contains(first)
+            if KeyName.modifiers.contains(name) { return false }
+            let modifiers = pressedKeys.filter { KeyName.modifiers.contains($0) }
+            if modifiers.isEmpty { return true }
+            let onlyShift = modifiers.allSatisfy { $0 == KeyName.shiftLeft || $0 == KeyName.shiftRight }
+            return onlyShift && KeyDisplayMap.typesText(name)
         case .custom:
-            return !config.allowedKeys.contains(first)
+            return !pressedKeys.contains { config.allowedKeys.contains($0) }
         }
+    }
+
+    // MARK: Staying in step with the keyboard
+
+    /// Matches the held modifiers to the ones an event says were down (left
+    /// names). Shortcuts sent by a Stream Deck, a mouse button or a remote
+    /// desktop arrive without separate ⌘ or ⇧ key presses.
+    mutating func syncModifiers(_ down: Set<String>, at now: TimeInterval) {
+        for (left, right) in [(KeyName.controlLeft, KeyName.controlRight), (KeyName.alt, KeyName.alt),
+                              (KeyName.shiftLeft, KeyName.shiftRight), (KeyName.metaLeft, KeyName.metaRight)] {
+            let held = pressedKeys.contains(left) || pressedKeys.contains(right)
+            if down.contains(left), !held {
+                keyDown(left, at: now)
+            } else if !down.contains(left), held {
+                keyUp(left, at: now)
+                if right != left { keyUp(right, at: now) }
+            }
+        }
+    }
+
+    /// Lets go of keys and buttons whose release never arrived (macOS paused
+    /// the listener, the screen was locked), which would otherwise stay part
+    /// of every later combination. Returns true when something was released.
+    @discardableResult
+    mutating func releaseStuckKeys(at now: TimeInterval, heldFor minimum: TimeInterval = 0.5,
+                                   isHeld: (String) -> Bool) -> Bool {
+        let stuck = pressedKeys.filter { name in
+            name != KeyName.scrollUp && name != KeyName.scrollDown
+                && now - (pressedSince[name] ?? now) >= minimum && !isHeld(name)
+        }
+        for name in stuck {
+            keyUp(name, at: now)
+            if KeyDisplayMap.display(for: name).category == .mouse {
+                pressedMouseButton = nil
+                dragStart = nil
+                dragging = false
+            }
+        }
+        return !stuck.isEmpty
     }
 
     // MARK: Mouse
@@ -212,6 +306,7 @@ struct KeystrokeEngine: Sendable {
         // Replace the held button with a drag.
         if let buttonName {
             pressedKeys.removeAll { $0 == buttonName }
+            pressedSince[buttonName] = nil
             if last >= 0 {
                 groups[last].keys.removeAll { $0.name == buttonName }
             }
@@ -261,6 +356,14 @@ struct KeystrokeEngine: Sendable {
         }
     }
 
+    private mutating func releaseScroll(at now: TimeInterval) {
+        guard lastScrollAt != nil else { return }
+        if pressedKeys.contains(KeyName.scrollUp) { keyUp(KeyName.scrollUp, at: now) }
+        if pressedKeys.contains(KeyName.scrollDown) { keyUp(KeyName.scrollDown, at: now) }
+        wheel = 0
+        lastScrollAt = nil
+    }
+
     // MARK: Display timing
 
     /// The groups to draw at `now`. A group of modifiers only (nothing pressed
@@ -272,18 +375,19 @@ struct KeystrokeEngine: Sendable {
     /// With the shortcuts filter, modifiers alone never show: the HUD appears
     /// only once a full combination (modifier plus another key) is pressed.
     func visibleGroups(at now: TimeInterval) -> [KeystrokeGroup] {
-        groups.filter { group in
-            guard !group.keys.isEmpty,
-                  group.keys.allSatisfy({ KeyName.modifiers.contains($0.name) }) else { return true }
-            if config.filter == .modifiers { return false }
-            let held = group.keys.filter { pressedKeys.contains($0.name) }
-            if let firstHeld = held.map(\.pressStartedAt).min() {
-                return now - firstHeld >= config.soloModifierDelay
-            }
-            let longestHold = group.keys.map { $0.lastPressedAt - $0.pressStartedAt }.max() ?? 0
-            let released = group.keys.map(\.lastPressedAt).max() ?? 0
-            return longestHold >= config.soloModifierDelay && now - released < config.soloModifierLinger
+        let shown = groups.filter { $0.isComplete || showsAlone($0, at: now) }
+        if shown.isEmpty, let previous, now - previous.lastActivity < config.lingerDuration { return [previous] }
+        return shown
+    }
+
+    private func showsAlone(_ group: KeystrokeGroup, at now: TimeInterval) -> Bool {
+        if config.filter == .modifiers { return false }
+        let held = group.keys.filter { pressedKeys.contains($0.name) }
+        if let firstHeld = held.map(\.pressStartedAt).min() {
+            return now - firstHeld >= config.soloModifierDelay
         }
+        let longestHold = group.keys.map { $0.lastPressedAt - $0.pressStartedAt }.max() ?? 0
+        return longestHold >= config.soloModifierDelay && now - group.lastActivity < config.soloModifierLinger
     }
 
     // MARK: Time
@@ -292,13 +396,12 @@ struct KeystrokeEngine: Sendable {
     /// changed and the view should refresh.
     @discardableResult
     mutating func tick(at now: TimeInterval) -> Bool {
-        let before = groups
+        let before = groups, previousBefore = previous
 
-        if let lastScrollAt, now - lastScrollAt > Self.scrollLinger {
-            if pressedKeys.contains(KeyName.scrollUp) { keyUp(KeyName.scrollUp, at: now) }
-            if pressedKeys.contains(KeyName.scrollDown) { keyUp(KeyName.scrollDown, at: now) }
-            wheel = 0
-            self.lastScrollAt = nil
+        if let lastScrollAt, now - lastScrollAt > Self.scrollLinger { releaseScroll(at: now) }
+        if let kept = previous,
+           now - kept.lastActivity >= config.lingerDuration || groups.contains(where: { !$0.isComplete && showsAlone($0, at: now) }) {
+            previous = nil
         }
 
         // A combination leaves as a whole: it stays while any of its keys is
@@ -306,8 +409,8 @@ struct KeystrokeEngine: Sendable {
         // holding ⌘ after ⌘Z doesn't shrink the pill to a lone "⌘".
         groups = groups.filter { group in
             group.keys.contains { pressedKeys.contains($0.name) }
-                || now - (group.keys.map(\.lastPressedAt).max() ?? 0) < config.lingerDuration
+                || now - group.lastActivity < config.lingerDuration
         }
-        return groups != before
+        return groups != before || previous != previousBefore
     }
 }

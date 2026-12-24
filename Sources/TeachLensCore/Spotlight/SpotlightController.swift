@@ -136,6 +136,10 @@ struct ShakeDetector: Sendable {
 
 /// Dims the screen except around the pointer, draws an optional cursor ring
 /// and a "find my cursor" pulse. Click-through; follows the pointer's screen.
+///
+/// Performance: every shape is drawn once and then only moved. While
+/// something is visible a display link moves it, once per screen refresh
+/// (120 times a second on ProMotion), and pauses as soon as the pointer rests.
 @MainActor
 final class SpotlightController: NSObject, NSMenuItemValidation {
     private let store: SpotlightSettingsStore
@@ -143,11 +147,27 @@ final class SpotlightController: NSObject, NSMenuItemValidation {
     private(set) var spotlightOn = false
 
     private var panel: NSPanel?
-    private let dimLayer = CAShapeLayer()
+    /// The dimming: a tile with the lit hole, and four plain rectangles that
+    /// cover the rest of the screen wherever the hole is. Moved as one.
+    private let dimLayer = CALayer()
+    private let holeLayer = CAShapeLayer()
+    private let surroundLayers = (0..<4).map { _ in CALayer() }
     private let rimLayer = CAShapeLayer()
     private let haloLayer = CAShapeLayer()
     private let pulseLayer = CAShapeLayer()
-    private var timer: Timer?
+    /// Moves the layers while something is on screen.
+    private var displayLink: CADisplayLink?
+    /// Samples the pointer for "shake to find" while nothing is on screen.
+    private var shakeTimer: Timer?
+    /// Notices that the pointer started moving again.
+    private var wakeTimer: Timer?
+    private var wakeMonitors: [Any] = []
+    private var tracking = false
+    private var lastMoveAt: TimeInterval = 0
+    /// The pulse from a shake is on screen although nothing else is.
+    private var pulsing = false
+    private var pulseGeneration = 0
+    private var screenObserver: NSObjectProtocol?
     private var lastPoint: NSPoint = .zero
     private var shake = ShakeDetector()
     private var escapeMonitors: [Any] = []
@@ -173,6 +193,15 @@ final class SpotlightController: NSObject, NSMenuItemValidation {
 
     func start() {
         refreshRunningState()
+        screenObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.panel != nil else { return }
+                self.moveToPointerScreen(force: true)
+                self.refreshRunningState()
+            }
+        }
     }
 
     var windowNumberForCaptureExclusion: Int? {
@@ -209,17 +238,15 @@ final class SpotlightController: NSObject, NSMenuItemValidation {
         let duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 0.18
         CATransaction.begin()
         CATransaction.setCompletionBlock { completion?() }
-        for layer in [dimLayer, rimLayer] {
-            if duration > 0 {
-                let fade = CABasicAnimation(keyPath: "opacity")
-                fade.fromValue = layer.presentation()?.opacity ?? layer.opacity
-                fade.toValue = opacity
-                fade.duration = duration
-                fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
-                layer.add(fade, forKey: "fade")
-            }
-            layer.opacity = opacity
+        if duration > 0 {
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = dimLayer.presentation()?.opacity ?? dimLayer.opacity
+            fade.toValue = opacity
+            fade.duration = duration
+            fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            dimLayer.add(fade, forKey: "fade")
         }
+        dimLayer.opacity = opacity
         CATransaction.commit()
     }
 
@@ -262,32 +289,126 @@ final class SpotlightController: NSObject, NSMenuItemValidation {
 
     // MARK: Running state
 
-    private var needsPanel: Bool {
-        !suspended && (spotlightOn || fadingOut || settings.highlightEnabled || settings.shakeToFind)
+    /// Something is drawn around the pointer.
+    private var showsSomething: Bool {
+        !suspended && (spotlightOn || fadingOut || settings.highlightEnabled || pulsing)
     }
+
+    private var isNeeded: Bool { showsSomething || (!suspended && settings.shakeToFind) }
 
     private func refreshRunningState() {
-        if needsPanel {
+        if showsSomething {
             ensurePanel()
-            startTimer()
+            moveToPointerScreen(force: false)
             applyStyle()
-            updateLayers(force: true)
+            updateLayers()
+            panel?.orderFrontRegardless()
         } else {
-            timer?.invalidate()
-            timer = nil
+            // Waiting for a shake needs no full-screen window.
             panel?.orderOut(nil)
+        }
+        stopTracking()
+        if isNeeded {
+            startWaiting()
+            startTracking()
+        } else {
+            stopWaiting()
         }
     }
 
-    private func startTimer() {
-        guard timer == nil else { return }
-        let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
+    // MARK: Following the pointer
+
+    /// Watches for the pointer to start moving. The monitors react at once;
+    /// the timer covers pointer moves over TeachLens's own windows, which
+    /// monitors don't report.
+    private func startWaiting() {
+        stopWaiting()
+        let timer = Timer(timeInterval: showsSomething ? 0.2 : 0.1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
-                self?.updateLayers(force: false)
+                guard let self, !self.tracking, NSEvent.mouseLocation != self.lastPoint else { return }
+                self.startTracking()
             }
         }
+        timer.tolerance = 0.03
         RunLoop.main.add(timer, forMode: .common)
-        self.timer = timer
+        wakeTimer = timer
+        guard showsSomething else { return }
+        let moves: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged]
+        if let global = NSEvent.addGlobalMonitorForEvents(matching: moves, handler: { [weak self] _ in
+            MainActor.assumeIsolated { self?.startTracking() }
+        }) { wakeMonitors.append(global) }
+        if let local = NSEvent.addLocalMonitorForEvents(matching: moves, handler: { [weak self] event in
+            MainActor.assumeIsolated { self?.startTracking() }
+            return event
+        }) { wakeMonitors.append(local) }
+    }
+
+    private func stopWaiting() {
+        wakeTimer?.invalidate()
+        wakeTimer = nil
+        wakeMonitors.forEach(NSEvent.removeMonitor)
+        wakeMonitors = []
+    }
+
+    private func startTracking() {
+        guard !tracking else { return }
+        tracking = true
+        lastMoveAt = ProcessInfo.processInfo.systemUptime
+        if showsSomething, let view = panel?.contentView {
+            if displayLink == nil {
+                let link = view.displayLink(target: self, selector: #selector(displayFrame(_:)))
+                link.add(to: .main, forMode: .common)
+                displayLink = link
+            }
+            displayLink?.isPaused = false
+        } else {
+            let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.pointerFrame() }
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            shakeTimer = timer
+        }
+        pointerFrame()
+    }
+
+    private func stopTracking() {
+        tracking = false
+        shakeTimer?.invalidate()
+        shakeTimer = nil
+        displayLink?.isPaused = true
+    }
+
+    @objc private func displayFrame(_ link: CADisplayLink) {
+        pointerFrame()
+    }
+
+    /// One step of following the pointer; stops once it has rested a while.
+    private func pointerFrame() {
+        let now = ProcessInfo.processInfo.systemUptime
+        let mouse = NSEvent.mouseLocation
+        if settings.shakeToFind, !suspended, shake.add(x: Double(mouse.x), at: now) {
+            pulseNow()
+        }
+        guard mouse != lastPoint else {
+            if now - lastMoveAt > 0.5 { stopTracking() }
+            return
+        }
+        lastPoint = mouse
+        lastMoveAt = now
+        if showsSomething {
+            moveToPointerScreen(force: false)
+            updateLayers()
+        }
+    }
+
+    private func moveToPointerScreen(force: Bool) {
+        guard let panel else { return }
+        let mouse = NSEvent.mouseLocation
+        guard force || !NSMouseInRect(mouse, panel.frame, false),
+              let screen = NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) }) ?? NSScreen.main,
+              panel.frame != screen.frame else { return }
+        panel.setFrame(screen.frame, display: false)
+        applyScale()
     }
 
     private func ensurePanel() {
@@ -317,77 +438,94 @@ final class SpotlightController: NSObject, NSMenuItemValidation {
         view.autoresizingMask = [.width, .height]
         let root = CALayer()
         view.layer = root
-        for layer in [dimLayer, rimLayer, haloLayer, pulseLayer] {
-            layer.actions = ["path": NSNull(), "position": NSNull(), "bounds": NSNull(), "opacity": NSNull(), "transform": NSNull()]
-            root.addSublayer(layer)
+        for layer in [dimLayer, holeLayer, rimLayer, haloLayer, pulseLayer] + surroundLayers {
+            layer.actions = ["path": NSNull(), "position": NSNull(), "bounds": NSNull(), "opacity": NSNull(),
+                             "transform": NSNull(), "backgroundColor": NSNull(), "fillColor": NSNull(), "hidden": NSNull()]
         }
-        dimLayer.fillRule = .evenOdd
+        for layer in surroundLayers + [holeLayer, rimLayer] { dimLayer.addSublayer(layer) }
+        for layer in [dimLayer, haloLayer, pulseLayer] { root.addSublayer(layer) }
+        // The pieces don't overlap, so fading each one looks the same as
+        // fading them together and needs no off-screen pass.
+        dimLayer.allowsGroupOpacity = false
+        holeLayer.fillRule = .evenOdd
         rimLayer.fillColor = NSColor.clear.cgColor
         haloLayer.lineWidth = 3
         pulseLayer.fillColor = NSColor.clear.cgColor
         pulseLayer.lineWidth = 6
         pulseLayer.opacity = 0
         // The spotlight fades in from nothing (see fadeSpotlight).
-        dimLayer.opacity = spotlightOn ? 1 : 0
-        rimLayer.opacity = spotlightOn ? 1 : 0
+        dimLayer.opacity = 0
         panel.contentView = view
         self.panel = panel
-        panel.orderFrontRegardless()
+        applyScale()
     }
 
+    private func applyScale() {
+        let scale = panel?.backingScaleFactor ?? 2
+        for layer in [holeLayer, rimLayer, haloLayer, pulseLayer] { layer.contentsScale = scale }
+    }
+
+    /// Draws every shape around (0, 0); `updateLayers` then only moves them.
     private func applyStyle() {
-        dimLayer.fillColor = NSColor.black.withAlphaComponent(settings.dimming).cgColor
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let dim = NSColor.black.withAlphaComponent(settings.dimming).cgColor
+        let hole = Self.spotlightPath(center: .zero, radius: settings.radius, shape: settings.shape)
+        let tile = Self.tileRect(around: hole.boundingBox)
+        let path = CGMutablePath()
+        path.addRect(tile)
+        path.addPath(hole)
+        holeLayer.path = path
+        holeLayer.fillColor = dim
+        for (layer, rect) in zip(surroundLayers, Self.surroundRects(tile: tile)) {
+            layer.frame = rect
+            layer.backgroundColor = dim
+        }
+        rimLayer.path = hole
         rimLayer.strokeColor = NSColor.white.withAlphaComponent(0.35).cgColor
         rimLayer.lineWidth = 2
+
         let color = settings.highlightColor.nsColor
+        let r = settings.highlightDiameter / 2
+        haloLayer.path = CGPath(ellipseIn: CGRect(x: -r, y: -r, width: r * 2, height: r * 2), transform: nil)
         haloLayer.strokeColor = color.withAlphaComponent(0.95).cgColor
         haloLayer.fillColor = color.withAlphaComponent(0.22).cgColor
         pulseLayer.strokeColor = color.cgColor
+        dimLayer.isHidden = !(spotlightOn || fadingOut)
+        haloLayer.isHidden = !settings.highlightEnabled || suspended
+        CATransaction.commit()
     }
 
-    private func updateLayers(force: Bool) {
+    /// Moves the shapes to the pointer.
+    private func updateLayers() {
         guard let panel else { return }
         let mouse = NSEvent.mouseLocation
-        let now = ProcessInfo.processInfo.systemUptime
-        if settings.shakeToFind, shake.add(x: Double(mouse.x), at: now) {
-            runPulse()
-        }
-        guard force || mouse != lastPoint else { return }
         lastPoint = mouse
-
-        if !panel.frame.contains(mouse),
-           let screen = NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) }) {
-            panel.setFrame(screen.frame, display: false)
-        }
-        if !panel.isVisible { panel.orderFrontRegardless() }
-
-        let bounds = CGRect(origin: .zero, size: panel.frame.size)
         let p = CGPoint(x: mouse.x - panel.frame.minX, y: mouse.y - panel.frame.minY)
-
+        // The dimming is made of pieces; whole pixels keep them seamless.
+        let scale = panel.backingScaleFactor
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        if spotlightOn || fadingOut {
-            let hole = Self.spotlightPath(center: p, radius: settings.radius, shape: settings.shape)
-            let path = CGMutablePath()
-            path.addRect(bounds)
-            path.addPath(hole)
-            dimLayer.path = path
-            rimLayer.path = hole
-            dimLayer.isHidden = false
-            rimLayer.isHidden = false
-        } else {
-            dimLayer.isHidden = true
-            rimLayer.isHidden = true
-        }
-        if settings.highlightEnabled {
-            let r = settings.highlightDiameter / 2
-            haloLayer.path = CGPath(ellipseIn: CGRect(x: p.x - r, y: p.y - r, width: r * 2, height: r * 2), transform: nil)
-            haloLayer.isHidden = false
-        } else {
-            haloLayer.isHidden = true
-        }
+        dimLayer.position = CGPoint(x: (p.x * scale).rounded() / scale, y: (p.y * scale).rounded() / scale)
+        haloLayer.position = p
         pulseLayer.position = p
         CATransaction.commit()
+    }
+
+    /// The square drawn with the hole in it: whole points, a little larger
+    /// than the hole so its soft edge fits.
+    static func tileRect(around hole: CGRect) -> CGRect {
+        hole.insetBy(dx: -4, dy: -4).integral
+    }
+
+    /// Four rectangles around `tile` that reach past any screen edge.
+    static func surroundRects(tile: CGRect, reach: CGFloat = 12_000) -> [CGRect] {
+        [
+            CGRect(x: -reach, y: tile.maxY, width: reach * 2, height: reach - tile.maxY),
+            CGRect(x: -reach, y: -reach, width: reach * 2, height: reach + tile.minY),
+            CGRect(x: -reach, y: tile.minY, width: reach + tile.minX, height: tile.height),
+            CGRect(x: tile.maxX, y: tile.minY, width: reach - tile.maxX, height: tile.height),
+        ]
     }
 
     static func spotlightPath(center: CGPoint, radius: Double, shape: SpotlightShape) -> CGPath {
@@ -402,18 +540,23 @@ final class SpotlightController: NSObject, NSMenuItemValidation {
         }
     }
 
-    /// Shows the "find my cursor" pulse now (Settings ▸ Check & Test).
+    /// Shows the "find my cursor" pulse now (a shake, or Settings ▸ Check & Test).
     func pulseNow() {
-        ensurePanel()
-        applyStyle()
-        updateLayers(force: true)
-        panel?.orderFrontRegardless()
+        pulseGeneration += 1
+        let generation = pulseGeneration
+        if !showsSomething {
+            // Nothing else is on screen: bring the panel up just for the pulse.
+            pulsing = true
+            refreshRunningState()
+        } else {
+            pulsing = true
+        }
         runPulse()
-        if !needsPanel {
-            Task { @MainActor [weak self] in
-                try? await Task.sleep(nanoseconds: 1_200_000_000)
-                self?.refreshRunningState()
-            }
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            guard let self, self.pulseGeneration == generation else { return }
+            self.pulsing = false
+            if !self.showsSomething { self.refreshRunningState() }
         }
     }
 

@@ -74,7 +74,7 @@ final class GlassToast {
         panel.hidesOnDeactivate = false
         panel.animationBehavior = .none
         panel.sharingType = .none
-        panel.contentView = NSHostingView(rootView: GlassToastView(model: model))
+        panel.contentView = FirstClickHostingView(rootView: GlassToastView(model: model))
         self.panel = panel
         return panel
     }

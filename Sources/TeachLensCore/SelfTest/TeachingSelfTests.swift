@@ -7,6 +7,7 @@ enum TeachingSelfTests {
         try testShakeDetector()
         try testSpotlightPathContainsPointer()
         try testSpotlightSettingsDecode()
+        try testSpotlightDimmingCoversScreen()
         try testCourseModeBuiltIns()
         try testCourseModeImportExport()
         try testWindowsEquivalents()
@@ -355,6 +356,26 @@ enum TeachingSelfTests {
         let bar = SpotlightController.spotlightPath(center: center, radius: 100, shape: .bar)
         try expect(bar.contains(CGPoint(x: 480, y: 200)), "The wide bar should reach further sideways")
         try expect(!bar.contains(CGPoint(x: 300, y: 280)), "The wide bar should be short vertically")
+    }
+
+    /// The dimming pieces must meet exactly: a gap shows as a bright line, an
+    /// overlap as a dark one.
+    private static func testSpotlightDimmingCoversScreen() throws {
+        let cases: [(Double, SpotlightShape)] = [(60, .circle), (151.5, .circle), (500, .bar)]
+        for (radius, shape) in cases {
+            let hole = SpotlightController.spotlightPath(center: .zero, radius: radius, shape: shape).boundingBox
+            let tile = SpotlightController.tileRect(around: hole)
+            try expect(tile.contains(hole) && tile == tile.integral, "The tile should hold the hole on whole points")
+            let pieces = SpotlightController.surroundRects(tile: tile) + [tile]
+            for (i, a) in pieces.enumerated() {
+                for b in pieces.dropFirst(i + 1) {
+                    let shared = a.intersection(b)
+                    try expect(shared.isNull || shared.width * shared.height == 0, "Dimming pieces should not overlap")
+                }
+            }
+            let area = pieces.reduce(0) { $0 + $1.width * $1.height }
+            try expect(area == 24_000 * 24_000, "Dimming pieces should leave no gap, got \(area)")
+        }
     }
 
     private static func testSpotlightSettingsDecode() throws {

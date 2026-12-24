@@ -827,7 +827,7 @@ final class WhiteboardController: NSObject, NSWindowDelegate {
             window.title = L10n.t("TeachLens Whiteboard", "TeachLens 白板")
             window.titlebarAppearsTransparent = true
             window.backgroundColor = .underPageBackgroundColor
-            window.contentView = NSHostingView(rootView: view)
+            window.contentView = FirstClickHostingView(rootView: view)
             window.isReleasedWhenClosed = false
             window.collectionBehavior = [.fullScreenPrimary]
             _ = window.setFrameAutosaveName("TeachLensWhiteboard")

@@ -170,6 +170,7 @@ final class GraphicalTools: ObservableObject {
     private let teaching: TeachingControllers
     private var panel: ToolsPanel?
     private var dragOffset: NSPoint?
+    private var dragStart: NSPoint?
     private var lastDragEnded = Date.distantPast
     private var enabled = false
     private var captureActive = false
@@ -352,7 +353,7 @@ final class GraphicalTools: ObservableObject {
         // exclusion list, so keep the launcher out of every capture here.
         window.sharingType = .none
         window.setAccessibilityLabel(L10n.t("TeachLens Tools", "TeachLens 教學工具"))
-        window.contentView = NSHostingView(rootView: GraphicalToolsView(tools: self))
+        window.contentView = FirstClickHostingView(rootView: GraphicalToolsView(tools: self))
         window.onDismiss = { [weak self] in self?.collapse() }
         panel = window
         return window
@@ -403,6 +404,7 @@ final class GraphicalTools: ObservableObject {
         let mouse = NSEvent.mouseLocation
         if dragOffset == nil {
             dragOffset = NSPoint(x: mouse.x - panel.frame.minX, y: mouse.y - panel.frame.minY)
+            dragStart = panel.frame.origin
         }
         if let dragOffset {
             place(at: NSPoint(x: mouse.x - dragOffset.x, y: mouse.y - dragOffset.y))
@@ -411,17 +413,25 @@ final class GraphicalTools: ObservableObject {
 
     fileprivate func finishMovingLauncher() {
         guard dragOffset != nil, let panel else { return }
+        if launcherMoved { lastDragEnded = Date() }
         dragOffset = nil
-        lastDragEnded = Date()
+        dragStart = nil
         UserDefaults.standard.set(["x": Double(panel.frame.minX), "y": Double(panel.frame.minY)],
                                   forKey: Self.positionKey)
+    }
+
+    /// A hand rarely keeps still during a click; only a real move counts as
+    /// dragging the launcher.
+    private var launcherMoved: Bool {
+        guard let dragStart, let panel else { return false }
+        return hypot(panel.frame.minX - dragStart.x, panel.frame.minY - dragStart.y) > 8
     }
 
     // MARK: Expand / collapse
 
     fileprivate func toggleExpanded() {
         // A drag ends with a mouse-up over the button; don't treat it as a click.
-        if dragOffset != nil || Date().timeIntervalSince(lastDragEnded) < 0.3 { return }
+        if launcherMoved || Date().timeIntervalSince(lastDragEnded) < 0.3 { return }
         if expanded {
             collapse()
         } else {
