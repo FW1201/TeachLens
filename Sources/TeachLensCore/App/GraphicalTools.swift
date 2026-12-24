@@ -228,11 +228,6 @@ final class GraphicalTools: ObservableObject {
     /// Icon rows in the open column: the pinned tools plus More.
     private var columnItems: Int { pinned.count + 1 }
 
-    var windowNumber: Int? {
-        guard let panel, panel.isVisible else { return nil }
-        return panel.windowNumber
-    }
-
     // MARK: Pinned tools
 
     /// Pinned tools in their fixed order (from the launcher upward).
@@ -284,10 +279,10 @@ final class GraphicalTools: ObservableObject {
         case .captions: return text(teaching.captions.settings.toggleKeyCode, teaching.captions.settings.toggleModifiers)
         case .zoom: return text(app.hotKeyCode, app.hotKeyModifiers)
         case .draw: return text(app.drawHotKeyCode, app.drawHotKeyModifiers)
-        case .breakTimer: return "⌃⇧T"
+        case .breakTimer: return text(app.countdownHotKeyCode, app.countdownHotKeyModifiers)
         case .screenshot: return text(app.snipHotKeyCode, app.snipHotKeyModifiers)
         case .record: return text(app.recordHotKeyCode, app.recordHotKeyModifiers)
-        case .whiteboard: return "⌃⇧W"
+        case .whiteboard: return text(app.whiteboardHotKeyCode, app.whiteboardHotKeyModifiers)
         case .courseModes: return nil
         }
     }

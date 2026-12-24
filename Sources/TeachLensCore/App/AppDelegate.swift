@@ -53,8 +53,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         let userSelectedResourceAccess = UserDefaultsUserSelectedResourceAccess()
         let displayManager = SystemDisplayManager()
         let captureService = ScreenCaptureKitCaptureService(displayManager: displayManager)
+        CaptureResults.shared.configure(settingsStore: settingsStore, access: userSelectedResourceAccess)
         let overlayController = OverlayWindowController(
-            userSelectedResourceAccess: userSelectedResourceAccess,
             settingsStore: settingsStore,
             permissionService: permissionService
         )
@@ -129,18 +129,6 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         keystrokeController.onControlAlone = { [weak self] alone in
             self?.shortcutCard.controlHeld(alone: alone)
         }
-        modeCoordinator.additionalCaptureExclusions = { [weak self, weak keystrokeController, weak spotlightController, weak captionController] in
-            [
-                keystrokeController?.windowNumberForCaptureExclusion,
-                spotlightController?.windowNumberForCaptureExclusion,
-                captionController?.windowNumberForCaptureExclusion,
-                self?.graphicalTools?.windowNumber
-            ].compactMap { $0 }
-        }
-        modeCoordinator.keystrokeFrameProvider = { [weak keystrokeController] in
-            keystrokeController?.recordingFrame()
-        }
-
         let courseModeController = CourseModeController(keystrokes: keystrokeController, spotlight: spotlightController)
         courseModeController.setCaptions = { [weak captionController] on in
             captionController?.setEnabled(on)

@@ -501,53 +501,6 @@ final class KeystrokeController: NSObject, NSMenuItemValidation {
         panel?.orderFrontRegardless()
     }
 
-    // MARK: Capture coordination
-
-    /// The HUD window, to keep it out of zoom source captures.
-    var windowNumberForCaptureExclusion: Int? {
-        guard let panel, panel.isVisible else { return nil }
-        return panel.windowNumber
-    }
-
-    private var cachedRecordingFrame: KeystrokeRecordingFrame?
-    private var cachedRecordingKey: (groups: [KeystrokeDisplayGroup], settings: KeystrokeSettings, screen: CGRect)?
-
-    /// Renders the current combinations for recordings made during live zoom,
-    /// where the screen itself is not captured. Rendered with the opaque style (glass cannot be
-    /// rasterized off-screen) and cached until the combinations change.
-    func recordingFrame() -> KeystrokeRecordingFrame? {
-        guard isActive, let panel, !model.groups.isEmpty else { return nil }
-        let screen = panel.frame
-        if let key = cachedRecordingKey, key.groups == model.groups, key.settings == settings, key.screen == screen {
-            return cachedRecordingFrame
-        }
-        let s = CGFloat(min(max(settings.scale, 0.5), 3))
-        let view = KeystrokeStackView(groups: model.groups, position: settings.position, scale: s, glass: .solid,
-                                      showWindows: settings.windowsEquivalent, primary: settings.primaryPlatform)
-            .padding(16 * s)
-        let renderer = ImageRenderer(content: view)
-        renderer.scale = panel.backingScaleFactor
-        guard let image = renderer.cgImage else { return nil }
-        let size = CGSize(
-            width: CGFloat(image.width) / renderer.scale,
-            height: CGFloat(image.height) / renderer.scale
-        )
-        let margin = CGFloat(settings.margin) - 16 * s
-        let x: CGFloat
-        switch settings.position {
-        case .bottomLeft, .topLeft: x = screen.minX + margin
-        case .bottomCenter, .topCenter: x = screen.midX - size.width / 2
-        case .bottomRight, .topRight: x = screen.maxX - margin - size.width
-        }
-        let y = settings.position.isTop
-            ? screen.maxY - margin - size.height
-            : screen.minY + margin + CGFloat(settings.meetingInset)
-        let frame = KeystrokeRecordingFrame(image: image, frame: CGRect(origin: CGPoint(x: x, y: y), size: size))
-        cachedRecordingFrame = frame
-        cachedRecordingKey = (model.groups, settings, screen)
-        return frame
-    }
-
     // MARK: Menu
 
     func makeMenu() -> NSMenu {

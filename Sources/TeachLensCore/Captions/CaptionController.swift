@@ -159,11 +159,6 @@ final class CaptionController: NSObject, NSMenuItemValidation {
 
     private static func now() -> TimeInterval { ProcessInfo.processInfo.systemUptime }
 
-    var windowNumberForCaptureExclusion: Int? {
-        guard let panel, panel.isVisible else { return nil }
-        return panel.windowNumber
-    }
-
     func update(_ change: (inout CaptionSettings) -> Void) {
         let old = settings
         change(&settings)

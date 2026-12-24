@@ -1,20 +1,10 @@
 import AVFoundation
 import AppKit
-import CoreImage
-
-struct WebcamRecordingFrame: @unchecked Sendable {
-    let image: CGImage
-    let frame: CGRect
-    let cornerRadius: CGFloat
-}
 
 /// The webcam overlay's content view. It lets the user click and drag the
 /// picture-in-picture to reposition it (matching Windows ZoomIt), moving the
-/// hosting window and reporting the new screen frame so the recorded
-/// composite follows.
+/// hosting window.
 private final class DraggableWebcamView: NSView {
-    /// Called with the window's new screen frame whenever the overlay is moved.
-    var onMoved: ((CGRect) -> Void)?
     /// The point grabbed within the window at mouse-down (bottom-left origin).
     private var grabOffset: CGSize = .zero
 
@@ -30,15 +20,12 @@ private final class DraggableWebcamView: NSView {
             grabOffset: grabOffset
         )
         window.setFrameOrigin(origin)
-        onMoved?(window.frame)
     }
 }
 
 private final class WebcamFrameOutput: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, @unchecked Sendable {
     private let lock = NSLock()
-    private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
     private var continuation: CheckedContinuation<Void, Never>?
-    private var latestImage: CGImage?
     private var isReady = false
 
     func waitForFirstFrame(timeoutNanoseconds: UInt64) async -> Bool {
@@ -89,20 +76,8 @@ private final class WebcamFrameOutput: NSObject, AVCaptureVideoDataOutputSampleB
         continuation?.resume()
     }
 
-    func latestFrame() -> CGImage? {
-        lock.lock()
-        let image = latestImage
-        lock.unlock()
-        return image
-    }
-
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
-        guard sampleBuffer.isValid, let pixelBuffer = sampleBuffer.imageBuffer else { return }
-        let ciImage = CIImage(cvPixelBuffer: pixelBuffer)
-        let image = ciContext.createCGImage(ciImage, from: ciImage.extent)
-        lock.lock()
-        latestImage = image
-        lock.unlock()
+        guard sampleBuffer.isValid, sampleBuffer.imageBuffer != nil else { return }
         resolve()
     }
 }
@@ -144,8 +119,6 @@ final class WebcamOverlayController {
     private var window: NSWindow?
     private var session: AVCaptureSession?
     private var frameOutput: WebcamFrameOutput?
-    private var recordingFrame: CGRect?
-    private var recordingCornerRadius: CGFloat = 0
     private let readinessQueue = DispatchQueue(label: "com.teachlens.webcam.readiness")
 
     init(permissionService: PermissionService) {
@@ -203,16 +176,13 @@ final class WebcamOverlayController {
         )
 
         let window = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
-        // Keep the webcam fixed above TeachLens's viewport. The recorder excludes
-        // this window while overlay snapshots are active and composites the
-        // latest camera frame at this same fixed rect, avoiding a zoomed copy.
+        // Keep the webcam fixed above TeachLens's zoom, which leaves this window
+        // out of its own capture so there is no zoomed copy.
         window.level = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 1)
         window.backgroundColor = .clear
         window.isOpaque = false
         // Allow click-and-drag repositioning of the picture-in-picture, like
-        // Windows ZoomIt. The recorder excludes this window from the screen
-        // capture and composites the camera at `recordingFrame`, which is kept
-        // in sync as the overlay is dragged.
+        // Windows ZoomIt.
         window.ignoresMouseEvents = false
         window.hasShadow = false
         window.sharingType = .readOnly
@@ -220,9 +190,6 @@ final class WebcamOverlayController {
         window.isReleasedWhenClosed = false
 
         let contentView = DraggableWebcamView(frame: CGRect(origin: .zero, size: frame.size))
-        contentView.onMoved = { [weak self] newFrame in
-            self?.recordingFrame = newFrame
-        }
         contentView.wantsLayer = true
         previewLayer.frame = contentView.bounds
         applyShape(shape, to: previewLayer, size: size, bounds: contentView.bounds)
@@ -235,8 +202,6 @@ final class WebcamOverlayController {
         self.window = window
         self.session = session
         self.frameOutput = frameOutput
-        self.recordingFrame = frame
-        self.recordingCornerRadius = cornerRadius(for: shape, size: size, bounds: contentView.bounds)
 
         if canWaitForFirstFrame {
             let receivedFrame = await frameOutput.waitForFirstFrame(timeoutNanoseconds: 2_000_000_000)
@@ -250,19 +215,8 @@ final class WebcamOverlayController {
         session?.stopRunning()
         session = nil
         frameOutput = nil
-        recordingFrame = nil
-        recordingCornerRadius = 0
         window?.orderOut(nil)
         window = nil
-    }
-
-    var windowNumber: Int? {
-        window?.windowNumber
-    }
-
-    func recordingSnapshot() -> WebcamRecordingFrame? {
-        guard let image = frameOutput?.latestFrame(), let recordingFrame else { return nil }
-        return WebcamRecordingFrame(image: image, frame: recordingFrame, cornerRadius: recordingCornerRadius)
     }
 
     /// Computes the overlay window's new bottom-left screen origin while

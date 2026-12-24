@@ -26,52 +26,53 @@ private final class FlippedContainerView: NSView {
     override var isFlipped: Bool { true }
 }
 
-/// Displays the live mirrored image, letterboxed within the mirror window.
+/// Displays the live mirrored image. Each frame goes to the screen as it is,
+/// without a copy.
 @MainActor
 private final class DemoMirrorImageView: NSView {
-    // A flipped (top-left origin) view, matching ZoomCanvasView/SnipSelectionView:
-    // CGImage always draws with row 0 at the bottom of the current graphics
-    // context's coordinate space, so without both the flip below *and* this
-    // `isFlipped` override the image renders upside down.
-    override var isFlipped: Bool { true }
+    private let picture = CALayer()
+    /// The frame on screen, kept until the next one replaces it.
+    private var frameOnScreen: LiveFrame?
 
-    var image: CGImage? {
-        didSet { needsDisplay = true }
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        picture.contentsGravity = .resize
+        picture.actions = ["contents": NSNull(), "bounds": NSNull(), "position": NSNull()]
+        picture.frame = bounds
+        layer?.addSublayer(picture)
     }
 
-    override func draw(_ dirtyRect: NSRect) {
-        guard let context = NSGraphicsContext.current?.cgContext, let image else { return }
-        context.saveGState()
-        context.translateBy(x: 0, y: bounds.height)
-        context.scaleBy(x: 1, y: -1)
-        context.draw(image, in: bounds)
-        context.restoreGState()
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
     }
-}
 
-/// A CGImage that is safe to hand across concurrency domains, matching
-/// LiveCaptureSession's LiveFrame.
-private struct DemoMirrorSendableImage: @unchecked Sendable {
-    let image: CGImage
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        picture.frame = bounds
+    }
+
+    func show(_ frame: LiveFrame) {
+        guard let surface = CVPixelBufferGetIOSurface(frame.pixelBuffer)?.takeUnretainedValue() else { return }
+        picture.contents = surface
+        frameOnScreen = frame
+    }
 }
 
 /// Forwards ScreenCaptureKit frames from the mirrored source to the main actor.
 private final class DemoMirrorStreamOutput: NSObject, SCStreamOutput, @unchecked Sendable {
-    private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
-    let frameHandler: @MainActor (CGImage) -> Void
+    let frameHandler: @MainActor (LiveFrame) -> Void
 
-    init(frameHandler: @escaping @MainActor (CGImage) -> Void) {
+    init(frameHandler: @escaping @MainActor (LiveFrame) -> Void) {
         self.frameHandler = frameHandler
     }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
         guard type == .screen, sampleBuffer.isValid, let pixelBuffer = sampleBuffer.imageBuffer else { return }
-        let ciImage = CIImage(cvPixelBuffer: pixelBuffer)
-        guard let cgImage = ciContext.createCGImage(ciImage, from: ciImage.extent) else { return }
-        let boxed = DemoMirrorSendableImage(image: cgImage)
+        let frame = LiveFrame(pixelBuffer: pixelBuffer)
         let handler = frameHandler
         Task { @MainActor in
-            handler(boxed.image)
+            handler(frame)
         }
     }
 }
@@ -143,7 +144,10 @@ final class DemoMirrorController {
             return
         }
         guard let target = displays.first(where: { $0.id != source.id }) else {
-            presentAlert("Screen mirroring requires a second display.")
+            GlassToast.shared.show(symbol: "rectangle.on.rectangle.slash",
+                                   title: L10n.t("Connect a second display first", "請先接上第二個螢幕"),
+                                   message: L10n.t("DemoMirror shows this screen on another one.", "鏡像會把這個螢幕顯示到另一個螢幕。"),
+                                   tint: .orange, duration: 4)
             return
         }
 
@@ -202,9 +206,10 @@ final class DemoMirrorController {
             guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true),
                   let scDisplay = content.displays.first(where: { $0.displayID == source.id }) else {
                 isSelecting = false
+                reportFailure()
                 return
             }
-            let filter = SCContentFilter(display: scDisplay, excludingWindows: [])
+            let filter = CaptureFilter.withoutOverlays(content, display: scDisplay)
             let configuration = SCStreamConfiguration()
             let scale = source.scaleFactor
             configuration.width = Int(source.frame.width * scale)
@@ -212,6 +217,7 @@ final class DemoMirrorController {
             configuration.showsCursor = false
             guard let image = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration) else {
                 isSelecting = false
+                reportFailure()
                 return
             }
             showRegionSelector(image: image, source: source, target: target)
@@ -314,6 +320,7 @@ final class DemoMirrorController {
         guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true),
               let scDisplay = content.displays.first(where: { $0.displayID == source.id }) else {
             stop()
+            reportFailure()
             return
         }
 
@@ -328,7 +335,8 @@ final class DemoMirrorController {
         let sourceRect: CGRect
         let configuration = SCStreamConfiguration()
         configuration.showsCursor = true
-        configuration.queueDepth = 3
+        // The mirror holds on to the frame it shows, so leave some to capture into.
+        configuration.queueDepth = 5
         configuration.pixelFormat = kCVPixelFormatType_32BGRA
         configuration.minimumFrameInterval = CMTime(value: 1, timescale: 30)
 
@@ -342,7 +350,7 @@ final class DemoMirrorController {
             configuration.height = Int(contentSize.height)
             sourceRect = Self.displayLocalRect(fromQuartzGlobal: window.frame, display: source)
         } else {
-            filter = SCContentFilter(display: scDisplay, excludingWindows: [])
+            filter = CaptureFilter.withoutTeacherWindows(content, display: scDisplay)
             let cropRect: CGRect
             if let window {
                 // Track the window's screen region instead of its surface, so
@@ -362,14 +370,15 @@ final class DemoMirrorController {
         }
 
         let newStream = SCStream(filter: filter, configuration: configuration, delegate: nil)
-        let output = DemoMirrorStreamOutput { [weak self] image in
-            self?.mirrorImageView?.image = image
+        let output = DemoMirrorStreamOutput { [weak self] frame in
+            self?.mirrorImageView?.show(frame)
         }
         do {
             try newStream.addStreamOutput(output, type: .screen, sampleHandlerQueue: sampleQueue)
             try await newStream.startCapture()
         } catch {
             stop()
+            reportFailure()
             return
         }
 
@@ -383,6 +392,12 @@ final class DemoMirrorController {
         // (whole screen, selected region, or window).
         showWindowBorder(source: source, localRect: sourceRect)
         startWatchingForDisplayChanges()
+        // The border exists only now, so leave it out of the running mirror.
+        if window == nil || trackWindow,
+           let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true),
+           let scDisplay = content.displays.first(where: { $0.displayID == source.id }) {
+            try? await newStream.updateContentFilter(CaptureFilter.withoutTeacherWindows(content, display: scDisplay))
+        }
 
         if window != nil {
             startTrackingTimer(source: source)
@@ -493,6 +508,7 @@ final class DemoMirrorController {
         configuration.width = Int(localRect.width * scale)
         configuration.height = Int(localRect.height * scale)
         configuration.pixelFormat = kCVPixelFormatType_32BGRA
+        configuration.queueDepth = 5
         configuration.minimumFrameInterval = CMTime(value: 1, timescale: 30)
         try? await stream.updateConfiguration(configuration)
 
@@ -510,12 +526,10 @@ final class DemoMirrorController {
         borderWindow?.orderFrontRegardless()
     }
 
-    private func presentAlert(_ message: String) {
-        let alert = NSAlert()
-        alert.messageText = message
-        alert.addButton(withTitle: L10n.t("OK", "好"))
-        NSApp.activate(ignoringOtherApps: true)
-        alert.runModal()
+    private func reportFailure() {
+        GlassToast.shared.show(symbol: "exclamationmark.triangle.fill",
+                               title: L10n.t("Mirroring couldn’t start", "無法開始鏡像"),
+                               message: L10n.t("Check the Screen Recording permission.", "請檢查「螢幕錄製」權限。"), tint: .orange, duration: 4)
     }
 
     // MARK: - Geometry helpers

@@ -206,11 +206,6 @@ final class SpotlightController: NSObject, NSMenuItemValidation {
         }
     }
 
-    var windowNumberForCaptureExclusion: Int? {
-        guard let panel, panel.isVisible else { return nil }
-        return panel.windowNumber
-    }
-
     @objc func toggleSpotlight() {
         setSpotlight(!spotlightOn)
     }

@@ -197,13 +197,6 @@ struct KeystrokeStackView: View {
     }
 }
 
-/// The keystroke HUD as an image plus its on-screen frame (global AppKit
-/// coordinates, points), for compositing into recorded frames.
-struct KeystrokeRecordingFrame: @unchecked Sendable {
-    let image: CGImage
-    let frame: CGRect
-}
-
 /// A pill plus, when "Windows 對照" is on, the other system's shortcut under
 /// it: Windows below a Mac pill, or Mac below a Windows pill.
 struct KeystrokeComboView: View {

@@ -28,20 +28,20 @@ final class LiveCaptureSession: NSObject, SCStreamOutput, @unchecked Sendable {
     }
 
     @MainActor
-    func start(display: DisplayDescriptor, excludingWindowNumbers: [Int] = []) async throws {
-        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-        guard let captureDisplay = content.displays.first(where: { $0.displayID == display.id }) else {
+    func start(display: DisplayDescriptor, overlayWindowNumber: Int) async throws {
+        // The overlay must be left out, or it would be magnified into itself
+        // without end. It was put on screen a moment ago, so wait until
+        // ScreenCaptureKit knows about it.
+        var content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        for _ in 0..<20 where !Self.lists(overlayWindowNumber, content) {
+            try await Task.sleep(nanoseconds: 50_000_000)
+            content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        }
+        guard Self.lists(overlayWindowNumber, content),
+              let captureDisplay = content.displays.first(where: { $0.displayID == display.id }) else {
             throw ScreenCaptureError.displayNotFound
         }
-
-        // Exclude only TeachLens's source-capture windows by ID: the live overlay
-        // to prevent feedback, plus the webcam PiP when recording so it stays a
-        // fixed overlay instead of becoming part of the magnified source.
-        let excludedWindowIDs = Set(excludingWindowNumbers.map { CGWindowID($0) })
-        let ownWindows = content.windows.filter { window in
-            excludedWindowIDs.contains(window.windowID)
-        }
-        let filter = SCContentFilter(display: captureDisplay, excludingWindows: ownWindows)
+        let filter = CaptureFilter.withoutOverlays(content, display: captureDisplay)
 
         let configuration = SCStreamConfiguration()
         configuration.width = Int(display.frame.width * display.scaleFactor)
@@ -56,6 +56,10 @@ final class LiveCaptureSession: NSObject, SCStreamOutput, @unchecked Sendable {
         try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: sampleQueue)
         try await stream.startCapture()
         self.stream = stream
+    }
+
+    private static func lists(_ windowNumber: Int, _ content: SCShareableContent) -> Bool {
+        content.windows.contains { Int($0.windowID) == windowNumber }
     }
 
     func stop() async {

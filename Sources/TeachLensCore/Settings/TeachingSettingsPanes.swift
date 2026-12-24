@@ -145,11 +145,12 @@ struct CourseModeSettingsPane: View {
 /// Settings ▸ 白板 / Whiteboard.
 struct WhiteboardSettingsPane: View {
     let controller: WhiteboardController
+    let model: ToolSettingsModel
 
     var body: some View {
         Form {
             Section {
-                LabeledContent(L10n.t("Shortcut", "快捷鍵"), value: "⌃⇧W")
+                HotKeyRow(model: model, title: L10n.t("Shortcut", "快捷鍵"), hotKey: .whiteboard)
                 LabeledContent(L10n.t("Pages", "頁數"), value: "\(controller.pageCount)")
                 Button { controller.show() } label: { Label(L10n.t("Open whiteboard", "打開白板"), systemImage: "rectangle.and.pencil.and.ellipsis") }
             }

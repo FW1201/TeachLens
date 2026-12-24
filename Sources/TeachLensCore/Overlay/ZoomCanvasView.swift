@@ -29,7 +29,6 @@ final class ZoomCanvasView: NSView {
     private lazy var imageContext = CIContext(options: [.useSoftwareRenderer: false])
     private let viewportController: ZoomViewportController
     private let annotationController: AnnotationController
-    private let userSelectedResourceAccess: UserSelectedResourceAccess
     private let settingsStore: SettingsStore
     private let permissionService: PermissionService
     private let commandSink: (AppCommand) -> Void
@@ -125,7 +124,6 @@ final class ZoomCanvasView: NSView {
         viewportController: ZoomViewportController,
         annotationController: AnnotationController,
         smoothImage: Bool,
-        userSelectedResourceAccess: UserSelectedResourceAccess,
         settingsStore: SettingsStore,
         permissionService: PermissionService,
         commandSink: @escaping (AppCommand) -> Void
@@ -134,7 +132,6 @@ final class ZoomCanvasView: NSView {
         self.viewportController = viewportController
         self.annotationController = annotationController
         self.smoothImage = smoothImage
-        self.userSelectedResourceAccess = userSelectedResourceAccess
         self.settingsStore = settingsStore
         self.permissionService = permissionService
         self.commandSink = commandSink
@@ -483,6 +480,10 @@ final class ZoomCanvasView: NSView {
         if isSelectingRegion {
             if event.keyCode == 53 {
                 cancelRegionSnip()
+            } else if event.keyCode == 36 || event.keyCode == 76, regionAnchor == nil {
+                // Return takes everything in view.
+                regionRect = bounds
+                finishRegionSnip()
             } else {
                 let dictationEnabled = settingsStore.load().snipDictationEnabled
                 let isClipboardSnip: Bool
@@ -912,7 +913,7 @@ final class ZoomCanvasView: NSView {
     /// bitmap and copies it to the clipboard.
     private func copyViewport() {
         guard let image = captureViewportImage() else { return }
-        ImageExporter.copyToPasteboard(image)
+        CaptureResults.shared.copy(image, scale: viewportScale, showsCard: showsCaptureCard)
     }
 
     /// Renders the current viewport and presents a Save dialog to write it as
@@ -927,32 +928,29 @@ final class ZoomCanvasView: NSView {
     /// snip preferences: also copies to the clipboard when configured, and writes
     /// directly to the configured directory instead of showing a dialog.
     private func presentSavePanelOverOverlay(_ image: CGImage) {
-        let settings = UserDefaultsSettingsStore().load()
-        if settings.copySnipToClipboardOnSave {
-            ImageExporter.copyToPasteboard(image)
+        CaptureResults.shared.save(image, scale: viewportScale) { dialog in
+            let savedLevel = window?.level
+            let wasCursorHidden = cursorHidden
+            window?.level = NSWindow.Level(rawValue: NSWindow.Level.normal.rawValue - 1)
+            if wasCursorHidden { showSystemCursor() }
+            dialog()
+            if let savedLevel { window?.level = savedLevel }
+            if wasCursorHidden { hideSystemCursor() }
         }
-        if settings.saveSnipToDirectory {
-            if ImageExporter.writeToDirectory(
-                image,
-                directoryPath: settings.snipSaveDirectory,
-                userSelectedResourceAccess: userSelectedResourceAccess
-            ) {
-                return
-            }
-        }
-        let savedLevel = window?.level
-        let wasCursorHidden = cursorHidden
-        window?.level = NSWindow.Level(rawValue: NSWindow.Level.normal.rawValue - 1)
-        if wasCursorHidden { showSystemCursor() }
-        ImageExporter.presentSavePanel(for: image)
-        if let savedLevel { window?.level = savedLevel }
-        if wasCursorHidden { hideSystemCursor() }
     }
+
+    /// Pixels per point of a viewport snapshot.
+    private var viewportScale: CGFloat {
+        window?.backingScaleFactor ?? capturedFrame.display.scaleFactor
+    }
+
+    /// The card needs the pointer, which only live zoom shows.
+    private var showsCaptureCard: Bool { interactionMode == .liveZoom }
 
     /// Snapshots exactly what the overlay is displaying (magnified image plus
     /// annotations) at the view's backing resolution.
     private func captureViewportImage() -> CGImage? {
-        let scale = window?.backingScaleFactor ?? capturedFrame.display.scaleFactor
+        let scale = viewportScale
         let width = Int((bounds.width * scale).rounded()), height = Int((bounds.height * scale).rounded())
         let bitmapInfo = CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
         func makeContext(_ space: CGColorSpace?) -> CGContext? {
@@ -969,22 +967,6 @@ final class ZoomCanvasView: NSView {
         render(in: context)
         NSGraphicsContext.restoreGraphicsState()
         return context.makeImage()
-    }
-
-    /// Snapshots the visible overlay for the recorder. `sourceRect` is a region
-    /// recording crop in display points with a top-left origin.
-    func captureRecordingImage(sourceRect: CGRect?) -> CGImage? {
-        guard let image = captureViewportImage() else { return nil }
-        guard let sourceRect else { return image }
-
-        let scale = window?.backingScaleFactor ?? capturedFrame.display.scaleFactor
-        let pixelRect = CGRect(
-            x: sourceRect.minX * scale,
-            y: sourceRect.minY * scale,
-            width: sourceRect.width * scale,
-            height: sourceRect.height * scale
-        ).integral
-        return image.cropping(to: pixelRect)
     }
 
     // MARK: - Region snip
@@ -1042,7 +1024,7 @@ final class ZoomCanvasView: NSView {
             endRegionSnip()
             return
         }
-        let scale = window?.backingScaleFactor ?? capturedFrame.display.scaleFactor
+        let scale = viewportScale
         let pixelRect = CGRect(
             x: rect.minX * scale,
             y: rect.minY * scale,
@@ -1074,9 +1056,9 @@ final class ZoomCanvasView: NSView {
         case .saveImage:
             presentSavePanelOverOverlay(cropped)
         case .copyImage:
-            ImageExporter.copyToPasteboard(cropped)
+            CaptureResults.shared.copy(cropped, scale: scale, showsCard: showsCaptureCard)
         case .recognizeText:
-            OcrService.recognizeAndCopy(cropped)
+            CaptureResults.shared.recognizeText(in: cropped, showsCard: showsCaptureCard)
         }
         endRegionSnip()
     }
@@ -1136,7 +1118,7 @@ final class ZoomCanvasView: NSView {
         switch result {
         case .success(let transcript):
             let normalized = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
-            ImageExporter.copyToPasteboard(image, transcript: normalized)
+            CaptureResults.shared.copy(image, scale: viewportScale, transcript: normalized, showsCard: showsCaptureCard)
             endRegionSnip()
         case .failure(let failure):
             regionDictationBadge = .error(failure.message)

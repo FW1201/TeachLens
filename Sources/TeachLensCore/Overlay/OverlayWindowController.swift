@@ -7,12 +7,9 @@ private final class OverlayWindow: NSWindow {
 
 @MainActor
 final class OverlayWindowController {
-    private let userSelectedResourceAccess: UserSelectedResourceAccess
     private let settingsStore: SettingsStore
     private let permissionService: PermissionService
     private var window: NSWindow?
-    /// The display the overlay covers.
-    private var displayID: CGDirectDisplayID?
     private weak var canvasView: ZoomCanvasView?
     private var viewportController: ZoomViewportController?
     private var zoomTimer: Timer?
@@ -22,11 +19,9 @@ final class OverlayWindowController {
     private static let zoomFrameInterval: TimeInterval = 1.0 / 120.0
 
     init(
-        userSelectedResourceAccess: UserSelectedResourceAccess,
         settingsStore: SettingsStore,
         permissionService: PermissionService
     ) {
-        self.userSelectedResourceAccess = userSelectedResourceAccess
         self.settingsStore = settingsStore
         self.permissionService = permissionService
     }
@@ -36,7 +31,6 @@ final class OverlayWindowController {
         viewportController: ZoomViewportController,
         annotationController: AnnotationController,
         smoothImage: Bool,
-        excludeFromScreenCapture: Bool = false,
         commandSink: @escaping (AppCommand) -> Void
     ) {
         close()
@@ -53,17 +47,9 @@ final class OverlayWindowController {
         window.isOpaque = true
         window.acceptsMouseMovedEvents = true
         window.isReleasedWhenClosed = false
-        if excludeFromScreenCapture {
-            // Live zoom captures the screen live and displays it in this overlay.
-            // Marking the window as non-shareable keeps ScreenCaptureKit from
-            // capturing the overlay back into itself, which would otherwise feed
-            // the magnified output into the next frame and zoom in infinitely.
-            window.sharingType = .none
-        } else {
-            // Static zoom and draw-only overlays must be visible to the recorder
-            // so annotations made during screen recording are captured.
-            window.sharingType = .readOnly
-        }
+        // Students must see the zoom in a recording and in a shared screen. Live
+        // zoom leaves this window out of its own capture (LiveCaptureSession).
+        window.sharingType = .readOnly
 
         let canvasView = ZoomCanvasView(
             frame: CGRect(origin: .zero, size: capturedFrame.display.frame.size),
@@ -71,7 +57,6 @@ final class OverlayWindowController {
             viewportController: viewportController,
             annotationController: annotationController,
             smoothImage: smoothImage,
-            userSelectedResourceAccess: userSelectedResourceAccess,
             settingsStore: settingsStore,
             permissionService: permissionService,
             commandSink: commandSink
@@ -85,7 +70,6 @@ final class OverlayWindowController {
         window.makeFirstResponder(canvasView)
         self.canvasView = canvasView
         self.window = window
-        displayID = capturedFrame.display.id
         self.viewportController = viewportController
     }
 
@@ -153,17 +137,9 @@ final class OverlayWindowController {
         }
         canvasView.beginRegionSnip(action: action, onFinished: onFinished)
     }
-    /// The overlay's window number, used to exclude it from live screen capture
-    /// so the magnified overlay is never captured back into itself.
+    /// The overlay's window number, so live zoom can check that its capture
+    /// leaves the overlay out.
     var overlayWindowNumber: Int? { window?.windowNumber }
-
-    /// Renders the overlay as TeachLens shows it, for recordings of a display
-    /// on which the screen capture can't see it (live zoom). Nil otherwise: a
-    /// frozen zoom or a drawing is recorded from the screen at full speed.
-    func captureFrameForRecording(display: CGDirectDisplayID, sourceRect: CGRect?) -> CGImage? {
-        guard let window, window.sharingType == .none, displayID == display else { return nil }
-        return canvasView?.captureRecordingImage(sourceRect: sourceRect)
-    }
 
     func requestRedraw() {
         canvasView?.needsDisplay = true
@@ -187,7 +163,6 @@ final class OverlayWindowController {
         canvasView = nil
         viewportController = nil
         self.window = nil
-        displayID = nil
 
         // Defer the final close so the window and its content view are not
         // deallocated while still unwinding the key event that triggered exit.

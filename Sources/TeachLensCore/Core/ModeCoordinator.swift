@@ -32,8 +32,7 @@ final class ModeCoordinator {
         captureService: captureService,
         displayManager: displayManager,
         permissionService: permissionService,
-        settingsStore: settingsStore,
-        userSelectedResourceAccess: userSelectedResourceAccess
+        settingsStore: settingsStore
     )
     private var isSnipping = false { didSet { notifyToolsVisibility() } }
     /// Drives screen recording (Control+5 / Control+Shift+5).
@@ -47,8 +46,7 @@ final class ModeCoordinator {
     private lazy var panoramaController = PanoramaController(
         displayManager: displayManager,
         permissionService: permissionService,
-        settingsStore: settingsStore,
-        userSelectedResourceAccess: userSelectedResourceAccess
+        settingsStore: settingsStore
     )
     #if !TEACHLENS_APP_STORE
     /// Drives DemoType text synthesis from the configured file.
@@ -80,13 +78,6 @@ final class ModeCoordinator {
     var onToggleWhiteboard: (() -> Void)?
     var onToggleHideOverlays: (() -> Void)?
     var onToggleCountdown: (() -> Void)?
-    /// Extra TeachLens windows (the keystroke HUD) to keep out of the zoom
-    /// source capture, so they are not frozen into or magnified by zoom.
-    var additionalCaptureExclusions: (() -> [Int])?
-    /// Supplies the keystroke HUD to recordings made while an overlay is up.
-    var keystrokeFrameProvider: (@MainActor @Sendable () -> KeystrokeRecordingFrame?)? {
-        didSet { recordingController.keystrokeFrameProvider = keystrokeFrameProvider }
-    }
 
     init(
         settingsStore: SettingsStore,
@@ -241,7 +232,7 @@ final class ModeCoordinator {
         Task { @MainActor in
             defer { isActivating = false }
             do {
-                let frame = try await captureDisplayForOverlay(display)
+                let frame = try await captureService.captureDisplay(display)
                 let settings = settingsStore.load()
                 viewportController.configure(for: frame, initialZoom: settings.defaultZoomFactor)
                 annotationController.reset()
@@ -293,7 +284,7 @@ final class ModeCoordinator {
             do {
                 // Capture one still frame for the initial display, then let the
                 // live stream keep refreshing the magnified content.
-                let frame = try await captureDisplayForOverlay(display)
+                let frame = try await captureService.captureDisplay(display)
                 let settings = settingsStore.load()
                 viewportController.configure(for: frame, initialZoom: settings.defaultZoomFactor)
                 annotationController.reset()
@@ -308,7 +299,6 @@ final class ModeCoordinator {
                     viewportController: viewportController,
                     annotationController: annotationController,
                     smoothImage: settings.smoothImage,
-                    excludeFromScreenCapture: true,
                     commandSink: { [weak self] command in self?.handle(command) }
                 )
                 mode = .liveZoom
@@ -327,11 +317,8 @@ final class ModeCoordinator {
                 }
                 session = stream
                 liveCaptureSession = stream
-                let excludedWindowNumbers = [
-                    overlayController.overlayWindowNumber,
-                    recordingController.webcamWindowNumberForScreenCaptureExclusion
-                ].compactMap { $0 } + (additionalCaptureExclusions?() ?? [])
-                try await stream.start(display: display, excludingWindowNumbers: excludedWindowNumbers)
+                guard let overlay = overlayController.overlayWindowNumber else { return }
+                try await stream.start(display: display, overlayWindowNumber: overlay)
                 // Live zoom may have been closed while the stream was starting.
                 guard liveCaptureSession === stream else {
                     await stream.stop()
@@ -382,7 +369,7 @@ final class ModeCoordinator {
         Task { @MainActor in
             defer { isActivating = false }
             do {
-                let frame = try await captureDisplayForOverlay(display)
+                let frame = try await captureService.captureDisplay(display)
                 let settings = settingsStore.load()
                 // Draw-without-zoom freezes the screen at 1x and goes straight
                 // into drawing mode; there is no magnification or animation.
@@ -458,12 +445,6 @@ final class ModeCoordinator {
         }
     }
 
-    private func captureDisplayForOverlay(_ display: DisplayDescriptor) async throws -> CapturedFrame {
-        let excludedWindowNumbers = (recordingController.webcamWindowNumberForScreenCaptureExclusion.map { [$0] } ?? [])
-            + (additionalCaptureExclusions?() ?? [])
-        return try await captureService.captureDisplay(display, excludingWindowNumbers: excludedWindowNumbers)
-    }
-
     private func animateExit() {
         guard mode != .idle, !isExiting else { return }
         isExiting = true
@@ -522,9 +503,6 @@ final class ModeCoordinator {
     private func toggleRecording(region: Bool) {
         // Make sure the Save dialog (shown after stopping) isn't hidden behind a
         // zoom overlay by dismissing any active overlay first.
-        recordingController.overlayFrameProvider = { [weak self] display, sourceRect in
-            self?.overlayController.captureFrameForRecording(display: display, sourceRect: sourceRect)
-        }
         recordingController.onWillShowSaveDialog = { [weak self] in
             self?.overlayController.prepareForPresentedWindow()
             self?.exitActiveMode()
