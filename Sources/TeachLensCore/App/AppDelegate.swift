@@ -63,7 +63,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         let permissionService = SystemPermissionService()
         let userSelectedResourceAccess = UserDefaultsUserSelectedResourceAccess()
         let displayManager = SystemDisplayManager()
-        let captureService = ScreenCaptureKitCaptureService(displayManager: displayManager)
+        let captureService = ScreenCaptureKitCaptureService()
         CaptureResults.shared.configure(settingsStore: settingsStore, access: userSelectedResourceAccess)
         let overlayController = OverlayWindowController(
             settingsStore: settingsStore,

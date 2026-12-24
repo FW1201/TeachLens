@@ -4,10 +4,13 @@ Read [`AGENTS.md`](AGENTS.md) first: build commands, code map and conventions.
 
 ## Status (2026-12-24)
 
-- `VERSION` is **`1.3.0-beta.8`**: batch 3 of 3 of the repair round the owner approved
-  (existing features only). Batch 1 (beta.6): click rings, keystroke accuracy, spotlight
-  smoothness, toolbar first click. Batch 2 (beta.7): zoom, pen and whiteboard. Batch 3 (beta.8):
-  captions, recording and the rest. Each batch is released on its own so the owner can test it.
+- `VERSION` is **`1.3.0-beta.9`**. It contains the repair round (beta.6 to beta.8, never
+  released separately) and the owner-approved list A1–A12, B1–B7, C1–C5: safe recordings with
+  pause, capture card and history, text and QR recognition, saved texts, whiteboard paste, pen
+  palette, end-of-class save, class countdown controls. Latest release: beta.5.
+- Nothing after beta.5 has been tested on a Mac yet. Say so when reporting.
+- Next round (approved, not started): C6 whiteboard redo, ellipse, move, duplicate page;
+  C7 laser pointer and pen on the live screen.
 - Work branch: `claude/kind-wright-s320u2`, restarted from `main` after each merge.
   Open a draft PR for new work; merge only when the owner asks.
 - CI (`.github/workflows/build.yml`) builds on **macOS 26 only**. The macOS 15 job was dropped
@@ -28,7 +31,8 @@ Read [`AGENTS.md`](AGENTS.md) first: build commands, code map and conventions.
 ## Phase: polish
 
 The overall structure is frozen: no new panes, windows, modules or settings architecture
-changes. Only fixes, wording, spacing, icons and small behavior tweaks.
+changes. Only fixes, wording, spacing, icons and small behavior
+tweaks, plus additions the owner approved from a list.
 
 ## Next round
 

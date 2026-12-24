@@ -139,12 +139,6 @@ enum ScreenCaptureError: LocalizedError {
 
 @MainActor
 final class ScreenCaptureKitCaptureService: ScreenCaptureService {
-    private let displayManager: DisplayManager
-
-    init(displayManager: DisplayManager) {
-        self.displayManager = displayManager
-    }
-
     func captureDisplay(_ display: DisplayDescriptor, overlays: Bool) async throws -> CapturedFrame {
         let image = try await captureImage(display, overlays: overlays)
         return CapturedFrame(
