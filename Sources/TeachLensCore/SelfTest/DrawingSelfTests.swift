@@ -12,6 +12,7 @@ enum DrawingSelfTests {
         try testAnnotationShapes()
         try testWhiteboardAddsStrokesInPlace()
         try testWhiteboardEraserMiss()
+        try testCaptionLinesFitTheirFont()
     }
 
     private static func expect(_ condition: Bool, _ message: String) throws {
@@ -181,6 +182,21 @@ enum DrawingSelfTests {
         let erased = bytes(canvas.pageImage(page, pixelSize: size))
         try expect(canvas.fullPageDraws == 2 && erased == bytes(WhiteboardCanvasView(frame: .zero).pageImage(page, pixelSize: size)),
                    "Erasing should redraw the page")
+    }
+
+    private static func testCaptionLinesFitTheirFont() throws {
+        let text = "今天我們要學習 how to record a lesson with TeachLens，並且加上字幕，讓所有學生都看得到最新的一句話。"
+        for size in [16.0, 30, 72] {
+            let measure = CaptionTextMeasure(fontSize: size)
+            for screen in [800.0, 1280, 3840] {
+                let width = CaptionOverlayView.textWidth(screenWidth: screen)
+                let lines = CaptionLines(maximumWidth: width, width: measure.width).lines(text)
+                try expect(lines.joined().filter { $0 != " " } == text.filter { $0 != " " }, "Captions should keep every word")
+                // 2% of the real width is kept free for kerning.
+                try expect(lines.allSatisfy { CaptionTextMeasure(fontSize: size).width($0) <= width / 0.98 },
+                           "Caption lines should fit at \(size) pt on a \(screen) pt screen")
+            }
+        }
     }
 
     private static func testWhiteboardEraserMiss() throws {

@@ -4,7 +4,7 @@ Guide for coding agents (Claude Code). Read this first to avoid searching the wh
 
 ## Current task pointers
 
-- **Hands-on test plan:** [`docs/test-plans/1.3.0-beta.3-test-plan.md`](docs/test-plans/1.3.0-beta.3-test-plan.md) (still valid for 1.3.0-beta.7)
+- **Hands-on test plan:** [`docs/test-plans/1.3.0-beta.3-test-plan.md`](docs/test-plans/1.3.0-beta.3-test-plan.md) (still valid for 1.3.0-beta.8)
   - The owner tests by hand; Claude Code fixes what they report. Codex is no longer used.
   - Read §0 first. Some TeachLens windows are invisible to screenshots on purpose.
   - Results: `docs/test-reports/2026-11-24-1.3.0-beta.3.md` (format in §6).

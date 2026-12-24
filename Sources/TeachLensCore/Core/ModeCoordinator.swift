@@ -522,8 +522,8 @@ final class ModeCoordinator {
     private func toggleRecording(region: Bool) {
         // Make sure the Save dialog (shown after stopping) isn't hidden behind a
         // zoom overlay by dismissing any active overlay first.
-        recordingController.overlayFrameProvider = { [weak self] sourceRect in
-            self?.overlayController.captureFrameForRecording(sourceRect: sourceRect)
+        recordingController.overlayFrameProvider = { [weak self] display, sourceRect in
+            self?.overlayController.captureFrameForRecording(display: display, sourceRect: sourceRect)
         }
         recordingController.onWillShowSaveDialog = { [weak self] in
             self?.overlayController.prepareForPresentedWindow()

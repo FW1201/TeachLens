@@ -29,6 +29,14 @@ final class KeystrokeController: NSObject, NSMenuItemValidation {
     /// Reports whether Control is the only key held (for the shortcut card).
     var onControlAlone: ((Bool) -> Void)?
     private var controlAlone = false
+    /// While the keystroke display is off, this listens to the modifier keys
+    /// alone so the hold-⌃ shortcut card still works.
+    private lazy var modifierTap = KeystrokeTap(modifiersOnly: true) { [weak self] input in
+        self?.handleModifiers(input)
+    }
+    /// Out of sight because of "hide all overlays". Not a setting: quitting
+    /// while hidden must not leave the feature switched off.
+    private(set) var hidden = false
     private var displayObservers: [NSObjectProtocol] = []
     /// While the Check & Test demo plays, held keys are made up and must not
     /// be compared with the real keyboard.
@@ -65,24 +73,49 @@ final class KeystrokeController: NSObject, NSMenuItemValidation {
             // on top of it (and the first-launch Settings window) is noise.
             activate(promptForPermission: true, showHint: false)
         }
+        updateModifierTap()
         // If Input Monitoring is granted while TeachLens is running, start
         // listening without requiring the menu toggle.
         let retry = Timer(timeInterval: 3, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self, self.settings.enabled, !self.isActive, InputMonitoringPermission.isGranted else { return }
-                self.activate(promptForPermission: false, showHint: false)
+                guard let self, !self.isActive else { return }
+                let wanted = self.settings.enabled && !self.hidden
+                guard wanted || !self.modifierTap.isRunning, InputMonitoringPermission.isGranted else { return }
+                if wanted {
+                    self.activate(promptForPermission: false, showHint: false)
+                } else {
+                    self.updateModifierTap()
+                }
             }
         }
+        retry.tolerance = 1
         RunLoop.main.add(retry, forMode: .common)
         permissionRetryTimer = retry
     }
 
     func stop() {
         deactivate()
+        modifierTap.stop()
     }
 
     @objc func toggle() {
-        update { $0.enabled.toggle() }
+        if hidden, settings.enabled {
+            setHidden(false)
+        } else {
+            update { $0.enabled.toggle() }
+        }
+    }
+
+    /// Takes the keystrokes off the screen and back without touching the setting.
+    func setHidden(_ value: Bool) {
+        guard value != hidden else { return }
+        hidden = value
+        guard settings.enabled else { return }
+        if value {
+            deactivate()
+        } else {
+            activate(promptForPermission: false)
+        }
     }
 
     /// The overlay's observable state, for the Settings pane.
@@ -98,6 +131,7 @@ final class KeystrokeController: NSObject, NSMenuItemValidation {
         publish()
         if old.enabled != settings.enabled {
             if settings.enabled {
+                hidden = false
                 didShowPermissionHint = false
                 activate(promptForPermission: true)
             } else {
@@ -120,8 +154,10 @@ final class KeystrokeController: NSObject, NSMenuItemValidation {
             if showHint { showPermissionHintOnce() }
             return
         }
+        updateModifierTap()
         ensurePanel()
         updateTimer()
+        TeachingState.changed()
     }
 
     private func deactivate() {
@@ -129,10 +165,26 @@ final class KeystrokeController: NSObject, NSMenuItemValidation {
         timer?.invalidate()
         timer = nil
         engine.reset()
-        updateControlAlone()
+        setControlAlone(false)
         model.groups = []
         clicks?.clear()
         panel?.orderOut(nil)
+        updateModifierTap()
+        TeachingState.changed()
+    }
+
+    /// Runs the modifier listener only while the full one is off.
+    private func updateModifierTap() {
+        if isActive {
+            modifierTap.stop()
+        } else if InputMonitoringPermission.isGranted {
+            modifierTap.start()
+        }
+    }
+
+    private func handleModifiers(_ input: KeystrokeInput) {
+        guard !isActive, let flags = input.flags else { return }
+        setControlAlone(KeyCodeMap.modifiers(in: flags) == [KeyName.controlLeft])
     }
 
     private func showPermissionHintOnce() {
@@ -319,8 +371,12 @@ final class KeystrokeController: NSObject, NSMenuItemValidation {
 
     /// Tells the shortcut card when ⌃ is held by itself, and when it no longer is.
     private func updateControlAlone() {
+        guard isActive else { return }
         let pressed = engine.pressedKeys
-        let alone = pressed.count == 1 && (pressed[0] == KeyName.controlLeft || pressed[0] == KeyName.controlRight)
+        setControlAlone(pressed.count == 1 && (pressed[0] == KeyName.controlLeft || pressed[0] == KeyName.controlRight))
+    }
+
+    private func setControlAlone(_ alone: Bool) {
         guard alone != controlAlone else { return }
         controlAlone = alone
         onControlAlone?(alone)
@@ -456,8 +512,8 @@ final class KeystrokeController: NSObject, NSMenuItemValidation {
     private var cachedRecordingFrame: KeystrokeRecordingFrame?
     private var cachedRecordingKey: (groups: [KeystrokeDisplayGroup], settings: KeystrokeSettings, screen: CGRect)?
 
-    /// Renders the current combinations for recordings made while a zoom or
-    /// draw overlay is up. Rendered with the opaque style (glass cannot be
+    /// Renders the current combinations for recordings made during live zoom,
+    /// where the screen itself is not captured. Rendered with the opaque style (glass cannot be
     /// rasterized off-screen) and cached until the combinations change.
     func recordingFrame() -> KeystrokeRecordingFrame? {
         guard isActive, let panel, !model.groups.isEmpty else { return nil }
@@ -483,7 +539,9 @@ final class KeystrokeController: NSObject, NSMenuItemValidation {
         case .bottomCenter, .topCenter: x = screen.midX - size.width / 2
         case .bottomRight, .topRight: x = screen.maxX - margin - size.width
         }
-        let y = settings.position.isTop ? screen.maxY - margin - size.height : screen.minY + margin
+        let y = settings.position.isTop
+            ? screen.maxY - margin - size.height
+            : screen.minY + margin + CGFloat(settings.meetingInset)
         let frame = KeystrokeRecordingFrame(image: image, frame: CGRect(origin: CGPoint(x: x, y: y), size: size))
         cachedRecordingFrame = frame
         cachedRecordingKey = (model.groups, settings, screen)

@@ -585,13 +585,13 @@ private final class RecordingStreamOutput: NSObject, SCStreamOutput, @unchecked 
             }
             stateLock.unlock()
 
+            // The frame goes in right away: held back until the answer came,
+            // it would be written after newer frames and the video would jump.
+            engine.appendVideo(box)
             if shouldProbe {
                 Task { @MainActor in
-                    let image = overlayFrameProvider()
-                    self.finishOverlayFrame(image: image, fallback: box, presentationTime: presentationTime)
+                    self.noteOverlay(active: overlayFrameProvider() != nil)
                 }
-            } else {
-                engine.appendVideo(box)
             }
             return
         }
@@ -608,6 +608,13 @@ private final class RecordingStreamOutput: NSObject, SCStreamOutput, @unchecked 
             let image = overlayFrameProvider()
             self.finishOverlayFrame(image: image, fallback: box, presentationTime: presentationTime)
         }
+    }
+
+    private func noteOverlay(active: Bool) {
+        stateLock.lock()
+        overlayActive = active
+        overlayFramePending = false
+        stateLock.unlock()
     }
 
     private func shouldProbeInactiveOverlay(at presentationTime: CMTime) -> Bool {
@@ -724,9 +731,11 @@ final class RecordingController {
     private let webcam: WebcamOverlayController
     private let sampleQueue = DispatchQueue(label: "com.teachlens.recorder.samples")
     private var clipEditor: VideoClipEditorController?
-    var overlayFrameProvider: (@MainActor @Sendable (CGRect?) -> CGImage?)?
+    /// Draws what the screen capture can't see on the given display: live
+    /// zoom, whose window must stay out of captures. Nil records the screen.
+    var overlayFrameProvider: (@MainActor @Sendable (CGDirectDisplayID, CGRect?) -> CGImage?)?
     /// Supplies the keystroke HUD so it is drawn into overlay-composited
-    /// frames (zoom/draw modes), where the screen itself is not captured.
+    /// frames (live zoom), where the screen itself is not captured.
     var keystrokeFrameProvider: (@MainActor @Sendable () -> KeystrokeRecordingFrame?)?
 
     init(
@@ -869,8 +878,12 @@ final class RecordingController {
 
         // Capture the whole display, including TeachLens's own zoom/draw overlays
         // so annotations made while recording are captured. The orange border
-        // is kept out of the recording via its window's `sharingType = .none`.
-        let filter = SCContentFilter(display: scDisplay, excludingWindows: [])
+        // and the teacher's toolbar have `sharingType = .none`; they are also
+        // left out by name, in case ScreenCaptureKit doesn't honour that.
+        let privateWindows = Set(NSApp.windows.filter { $0.isVisible && $0.sharingType == .none }
+            .compactMap { CGWindowID(exactly: $0.windowNumber) })
+        let filter = SCContentFilter(display: scDisplay,
+                                     excludingWindows: content.windows.filter { privateWindows.contains($0.windowID) })
 
         let scale = display.scaleFactor
         let configuration = SCStreamConfiguration()
@@ -918,7 +931,7 @@ final class RecordingController {
         let stream = SCStream(filter: filter, configuration: configuration, delegate: nil)
         let output = RecordingStreamOutput(engine: engine, overlayFrameProvider: overlayFrameProvider.map { provider in
             { @MainActor @Sendable in
-                guard let overlayImage = provider(sourceRect) else { return nil }
+                guard let overlayImage = provider(display.id, sourceRect) else { return nil }
                 var image = overlayImage
                 if let webcamFrame = self.webcam.recordingSnapshot() {
                     image = self.composite(webcamFrame, over: image, display: display, sourceRect: sourceRect)

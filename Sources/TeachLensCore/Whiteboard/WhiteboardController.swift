@@ -936,6 +936,7 @@ final class WhiteboardController: NSObject, NSWindowDelegate {
         if let window, window.isVisible {
             window.orderOut(nil)
             saveNow()
+            TeachingState.changed()
         } else {
             show()
         }
@@ -972,6 +973,7 @@ final class WhiteboardController: NSObject, NSWindowDelegate {
         }
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
+        TeachingState.changed()
         showSharingTipOnce()
     }
 
@@ -991,7 +993,11 @@ final class WhiteboardController: NSObject, NSWindowDelegate {
 
     func windowWillClose(_ notification: Notification) {
         saveNow()
+        TeachingState.changed()
     }
+
+    func windowDidMiniaturize(_ notification: Notification) { TeachingState.changed() }
+    func windowDidDeminiaturize(_ notification: Notification) { TeachingState.changed() }
 
     private func scheduleSave() {
         saveTask?.cancel()

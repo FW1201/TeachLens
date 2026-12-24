@@ -4,7 +4,7 @@ Read [`AGENTS.md`](AGENTS.md) first: build commands, code map and conventions.
 
 ## Status (2026-12-24)
 
-- `VERSION` is **`1.3.0-beta.7`**: batch 2 of 3 of the repair round the owner approved
+- `VERSION` is **`1.3.0-beta.8`**: batch 3 of 3 of the repair round the owner approved
   (existing features only). Batch 1 (beta.6): click rings, keystroke accuracy, spotlight
   smoothness, toolbar first click. Batch 2 (beta.7): zoom, pen and whiteboard. Batch 3 (beta.8):
   captions, recording and the rest. Each batch is released on its own so the owner can test it.

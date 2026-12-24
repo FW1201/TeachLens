@@ -14,7 +14,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     private var isRecording = false
     private var onboarding: OnboardingController?
     /// What was showing before "Hide overlays", to bring it back.
-    private var hiddenOverlays: (keystrokes: Bool, spotlight: Bool, captions: Bool)?
+    private var hiddenOverlays: (spotlight: Bool, captions: Bool)?
     private let shortcutCard = ShortcutCard()
 
     /// Rebuilds the status menu and Settings in the newly chosen language.
@@ -379,15 +379,15 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     private func toggleHideOverlays(keystrokes: KeystrokeController, spotlight: SpotlightController,
                                     captions: CaptionController) {
         if let hidden = hiddenOverlays {
-            keystrokes.update { $0.enabled = hidden.keystrokes }
+            keystrokes.setHidden(false)
             spotlight.setSpotlight(hidden.spotlight)
             spotlight.setSuspended(false)
             captions.setEnabled(hidden.captions)
             hiddenOverlays = nil
             GlassToast.shared.show(symbol: "eye", title: L10n.t("Overlays back", "已恢復畫面提示"))
         } else {
-            hiddenOverlays = (keystrokes.settings.enabled, spotlight.spotlightOn, captions.isRunning)
-            keystrokes.update { $0.enabled = false }
+            hiddenOverlays = (spotlight.spotlightOn, captions.isRunning)
+            keystrokes.setHidden(true)
             spotlight.setSpotlight(false)
             spotlight.setSuspended(true)
             captions.setEnabled(false)

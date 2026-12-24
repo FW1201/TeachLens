@@ -11,6 +11,8 @@ final class OverlayWindowController {
     private let settingsStore: SettingsStore
     private let permissionService: PermissionService
     private var window: NSWindow?
+    /// The display the overlay covers.
+    private var displayID: CGDirectDisplayID?
     private weak var canvasView: ZoomCanvasView?
     private var viewportController: ZoomViewportController?
     private var zoomTimer: Timer?
@@ -83,6 +85,7 @@ final class OverlayWindowController {
         window.makeFirstResponder(canvasView)
         self.canvasView = canvasView
         self.window = window
+        displayID = capturedFrame.display.id
         self.viewportController = viewportController
     }
 
@@ -154,10 +157,12 @@ final class OverlayWindowController {
     /// so the magnified overlay is never captured back into itself.
     var overlayWindowNumber: Int? { window?.windowNumber }
 
-    /// Renders the overlay exactly as TeachLens shows it so the recorder can encode
-    /// zoom/drawing even when ScreenCaptureKit omits our own windows.
-    func captureFrameForRecording(sourceRect: CGRect?) -> CGImage? {
-        canvasView?.captureRecordingImage(sourceRect: sourceRect)
+    /// Renders the overlay as TeachLens shows it, for recordings of a display
+    /// on which the screen capture can't see it (live zoom). Nil otherwise: a
+    /// frozen zoom or a drawing is recorded from the screen at full speed.
+    func captureFrameForRecording(display: CGDirectDisplayID, sourceRect: CGRect?) -> CGImage? {
+        guard let window, window.sharingType == .none, displayID == display else { return nil }
+        return canvasView?.captureRecordingImage(sourceRect: sourceRect)
     }
 
     func requestRedraw() {
@@ -182,6 +187,7 @@ final class OverlayWindowController {
         canvasView = nil
         viewportController = nil
         self.window = nil
+        displayID = nil
 
         // Defer the final close so the window and its content view are not
         // deallocated while still unwinding the key event that triggered exit.

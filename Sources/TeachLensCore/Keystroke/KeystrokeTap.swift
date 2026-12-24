@@ -47,7 +47,11 @@ final class KeystrokeTap {
     /// macOS paused the listener for a moment, so releases may be missing.
     var onInterrupted: (() -> Void)?
 
-    init(onInput: @escaping (KeystrokeInput) -> Void) {
+    /// Listens to nothing but ⌃⌥⇧⌘ going up and down.
+    private let modifiersOnly: Bool
+
+    init(modifiersOnly: Bool = false, onInput: @escaping (KeystrokeInput) -> Void) {
+        self.modifiersOnly = modifiersOnly
         self.onInput = onInput
     }
 
@@ -58,7 +62,7 @@ final class KeystrokeTap {
     func start() -> Bool {
         if machPort != nil { return true }
 
-        let types: [CGEventType] = [
+        let types: [CGEventType] = modifiersOnly ? [.flagsChanged] : [
             .keyDown, .keyUp, .flagsChanged,
             .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp,
             .otherMouseDown, .otherMouseUp,

@@ -218,6 +218,8 @@ private final class BreakTimerView: NSView {
     private let onSettingsChanged: (AppSettings) -> Void
     private let onClose: () -> Void
     private var timer: Timer?
+    private var clock: CountdownClock
+    /// Whole seconds left on `clock` when it was last read (negative: overtime).
     private var remainingSeconds: Int
     private var playedSoundAtZero = false
     private var scrollStepper = ScrollStepper(pointsPerStep: 24)
@@ -238,7 +240,9 @@ private final class BreakTimerView: NSView {
         self.userSelectedResourceAccess = userSelectedResourceAccess
         self.onSettingsChanged = onSettingsChanged
         self.onClose = onClose
-        self.remainingSeconds = max(1, min(settings.breakDurationMinutes, 99)) * 60
+        let seconds = max(1, min(settings.breakDurationMinutes, 99)) * 60
+        self.remainingSeconds = seconds
+        self.clock = CountdownClock(seconds: seconds, now: Self.now())
         super.init(frame: frameRect)
         wantsLayer = true
     }
@@ -249,7 +253,10 @@ private final class BreakTimerView: NSView {
 
     func start() {
         timer?.invalidate()
-        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+        clock = CountdownClock(seconds: remainingSeconds, now: Self.now())
+        // Looks at the clock often, so a second never shows late; redraws only
+        // when the number changes.
+        let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.tick()
             }
@@ -323,9 +330,22 @@ private final class BreakTimerView: NSView {
         if steps != 0 { adjustByMinutes(steps) }
     }
 
+    private static func now() -> TimeInterval { Date().timeIntervalSinceReferenceDate }
+
+    /// Sets the time left. Reaching 0 by hand plays no sound; any time left
+    /// arms the sound again.
+    private func setRemaining(_ seconds: Int) {
+        remainingSeconds = seconds
+        clock = CountdownClock(seconds: seconds, now: Self.now())
+        playedSoundAtZero = seconds == 0
+        needsDisplay = true
+    }
+
     private func tick() {
-        remainingSeconds -= 1
-        if remainingSeconds == 0, settings.breakPlaySound, !playedSoundAtZero {
+        let remaining = clock.remaining(at: Self.now())
+        guard remaining != remainingSeconds else { return }
+        remainingSeconds = remaining
+        if remainingSeconds <= 0, settings.breakPlaySound, !playedSoundAtZero {
             playedSoundAtZero = true
             if !settings.breakSoundFile.isEmpty {
                 do {
@@ -404,24 +424,19 @@ private final class BreakTimerView: NSView {
 
     private func adjustByMinutes(_ delta: Int) {
         guard remainingSeconds > 0 || delta > 0 else { return }
-        if remainingSeconds < 0 { remainingSeconds = 0 }
+        var seconds = max(0, remainingSeconds)
         var minuteDelta = delta
-        if remainingSeconds % 60 != 0 {
-            remainingSeconds += 60 - (remainingSeconds % 60)
+        if seconds % 60 != 0 {
+            seconds += 60 - (seconds % 60)
             minuteDelta -= 1
         }
-        remainingSeconds = max(0, remainingSeconds + minuteDelta * 60)
-        playedSoundAtZero = remainingSeconds != 0 && playedSoundAtZero
-        needsDisplay = true
+        setRemaining(max(0, seconds + minuteDelta * 60))
     }
 
     private func adjustBySeconds(_ delta: Int) {
         guard remainingSeconds > 0 || delta > 0 else { return }
-        if remainingSeconds < 0 { remainingSeconds = 0 }
-        remainingSeconds = max(0, remainingSeconds + delta)
-        remainingSeconds -= remainingSeconds % 10
-        playedSoundAtZero = remainingSeconds != 0 && playedSoundAtZero
-        needsDisplay = true
+        let seconds = max(0, max(0, remainingSeconds) + delta)
+        setRemaining(seconds - seconds % 10)
     }
 
     private static func colorRGB(for character: Character) -> UInt32? {

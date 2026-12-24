@@ -32,6 +32,7 @@ public enum SelfTestRunner {
         try KeystrokeSelfTests.run()
         try TeachingSelfTests.run()
         try InputMathSelfTests.run()
+        try TimingSelfTests.run()
         try DrawingSelfTests.run()
         try testViewportClampsZoom()
         try testViewportZoomAnimation()

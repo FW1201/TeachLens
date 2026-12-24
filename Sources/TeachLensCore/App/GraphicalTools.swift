@@ -156,9 +156,8 @@ final class GraphicalTools: ObservableObject {
     @Published var recording = false {
         didSet { refreshState() }
     }
-    /// Which toggle tools are currently on; refreshed on open, after a tool
-    /// runs, and every couple of seconds while the launcher is visible (so the
-    /// status dots follow shortcuts used elsewhere).
+    /// Which toggle tools are currently on. Follows `TeachingState.didChange`,
+    /// so the status dots also change when a shortcut is used elsewhere.
     @Published private(set) var activeTools: Set<ToolbarTool> = []
     @Published private(set) var currentCourseModeID: String?
     @Published private(set) var pinned: [ToolbarTool]
@@ -175,7 +174,8 @@ final class GraphicalTools: ObservableObject {
     private var enabled = false
     private var captureActive = false
     private var outsideClickMonitor: Any?
-    private var stateTimer: Timer?
+    private var stateObserver: NSObjectProtocol?
+    private var refreshPending = false
     private var idleTask: Task<Void, Never>?
     /// The panel's frame is tall while the column is open or animating closed;
     /// `expanded` drives what the view shows.
@@ -194,6 +194,25 @@ final class GraphicalTools: ObservableObject {
         let saved = UserDefaults.standard.stringArray(forKey: Self.pinnedKey)?.compactMap(ToolbarTool.init(rawValue:))
         self.pinned = (saved?.isEmpty == false ? saved : nil) ?? ToolbarTool.defaultPinned
         self.size = UserDefaults.standard.string(forKey: Self.sizeKey).flatMap(ToolbarSize.init(rawValue:)) ?? .medium
+        stateObserver = NotificationCenter.default.addObserver(
+            forName: TeachingState.didChange, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.stateChanged() }
+        }
+    }
+
+    /// Reads the state once everything that changes together (a course mode, a
+    /// closing window) has finished changing.
+    private func stateChanged() {
+        guard !refreshPending else { return }
+        refreshPending = true
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.refreshPending = false
+                self.refreshState()
+            }
+        }
     }
 
     fileprivate func setSize(_ newSize: ToolbarSize) {
@@ -310,8 +329,6 @@ final class GraphicalTools: ObservableObject {
         guard enabled, !captureActive else {
             collapse()
             panel?.orderOut(nil)
-            stateTimer?.invalidate()
-            stateTimer = nil
             return
         }
         let panel = self.panel ?? makePanel()
@@ -323,17 +340,7 @@ final class GraphicalTools: ObservableObject {
         }
         refreshState()
         panel.orderFrontRegardless()
-        startStateTimer()
         scheduleIdle()
-    }
-
-    private func startStateTimer() {
-        guard stateTimer == nil else { return }
-        let timer = Timer(timeInterval: 1.5, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.refreshState() }
-        }
-        RunLoop.main.add(timer, forMode: .common)
-        stateTimer = timer
     }
 
     private func makePanel() -> ToolsPanel {

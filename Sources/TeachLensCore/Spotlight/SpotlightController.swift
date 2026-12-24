@@ -144,7 +144,9 @@ struct ShakeDetector: Sendable {
 final class SpotlightController: NSObject, NSMenuItemValidation {
     private let store: SpotlightSettingsStore
     private(set) var settings: SpotlightSettings
-    private(set) var spotlightOn = false
+    private(set) var spotlightOn = false {
+        didSet { if spotlightOn != oldValue { TeachingState.changed() } }
+    }
 
     private var panel: NSPanel?
     /// The dimming: a tile with the lit hole, and four plain rectangles that
