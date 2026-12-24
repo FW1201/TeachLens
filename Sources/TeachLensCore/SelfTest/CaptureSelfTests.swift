@@ -9,6 +9,7 @@ enum CaptureSelfTests {
         try testRecognizedText()
         try testTextSnippets()
         try testRetinaScreenshotSize()
+        try testWindowPicker()
         try testWhiteboardPaste()
         try testBreakTimerSteps()
         try testCountdownLength()
@@ -78,6 +79,25 @@ enum CaptureSelfTests {
         }
         try expect(read.pixelsWide == 200 && abs(read.size.width - 100) < 0.5,
                    "A Retina screenshot should keep its pixels and paste at its size on screen, got \(read.size)")
+    }
+
+    private static func testWindowPicker() throws {
+        func window(_ frame: CGRect, layer: Int = 0, alpha: Double = 1) -> [String: Any] {
+            [kCGWindowLayer as String: layer, kCGWindowAlpha as String: alpha,
+             kCGWindowBounds as String: ["X": frame.minX, "Y": frame.minY, "Width": frame.width, "Height": frame.height]]
+        }
+        let list = [
+            window(CGRect(x: 1500, y: 100, width: 400, height: 300)),
+            window(CGRect(x: 1440, y: 0, width: 1920, height: 25), layer: 24),
+            window(CGRect(x: 1600, y: 200, width: 300, height: 300), alpha: 0),
+            window(CGRect(x: 1600, y: 200, width: 40, height: 40)),
+            window(CGRect(x: 100, y: 100, width: 800, height: 600)),
+            window(CGRect(x: 1340, y: 50, width: 300, height: 200)),
+        ]
+        // The second display, right of a 1440-point wide one.
+        let found = WindowPicker.rects(from: list, displayOrigin: CGPoint(x: 1440, y: 0), displaySize: CGSize(width: 1920, height: 1080))
+        try expect(found == [CGRect(x: 60, y: 100, width: 400, height: 300), CGRect(x: 0, y: 50, width: 200, height: 200)],
+                   "Only ordinary, visible windows on the display should be pickable, cut to its edges, got \(found)")
     }
 
     private static func testWhiteboardPaste() throws {
