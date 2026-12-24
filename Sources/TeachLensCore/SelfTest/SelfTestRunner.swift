@@ -31,6 +31,8 @@ public enum SelfTestRunner {
         try testAppInfoVersionResolution()
         try KeystrokeSelfTests.run()
         try TeachingSelfTests.run()
+        try InputMathSelfTests.run()
+        try DrawingSelfTests.run()
         try testViewportClampsZoom()
         try testViewportZoomAnimation()
         try testZoomAnimationTimingAndEndpoints()

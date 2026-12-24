@@ -4,7 +4,7 @@ Guide for coding agents (Claude Code). Read this first to avoid searching the wh
 
 ## Current task pointers
 
-- **Hands-on test plan:** [`docs/test-plans/1.3.0-beta.3-test-plan.md`](docs/test-plans/1.3.0-beta.3-test-plan.md) (still valid for 1.3.0-beta.6)
+- **Hands-on test plan:** [`docs/test-plans/1.3.0-beta.3-test-plan.md`](docs/test-plans/1.3.0-beta.3-test-plan.md) (still valid for 1.3.0-beta.7)
   - The owner tests by hand; Claude Code fixes what they report. Codex is no longer used.
   - Read §0 first. Some TeachLens windows are invisible to screenshots on purpose.
   - Results: `docs/test-reports/2026-11-24-1.3.0-beta.3.md` (format in §6).
@@ -45,6 +45,7 @@ A native macOS menu-bar app (Swift 6, SwiftUI + AppKit, macOS 14+) for online te
 | Settings window (8 groups) | `Settings/SettingsWindowController.swift` (`paneGroups`) |
 | Tool settings panes (SwiftUI) | `Settings/ToolSettingsPanes.swift` (`ToolSettingsModel`) |
 | Check & Test pane | `Settings/CheckAndTestPane.swift`, `App/TestCenter.swift` |
+| Zoom picture (layers) and pen strokes | `Overlay/ZoomSceneView.swift`, `Annotations/AnnotationController.swift` (`shapes`), `Annotations/StrokePath.swift` |
 | Zoom, draw, snip, record, panorama | `Core/ModeCoordinator.swift`, `Overlay/`, `Capture/` |
 | Self-tests | `SelfTest/` (`TeachingSelfTests`, `KeystrokeSelfTests`, `SelfTestRunner`) |
 

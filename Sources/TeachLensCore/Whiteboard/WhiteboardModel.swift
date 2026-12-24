@@ -90,6 +90,16 @@ struct WhiteboardStroke: Codable, Equatable, Sendable {
     /// Font size for text strokes: grows with the chosen line width.
     var fontSize: CGFloat { CGFloat(18 + width * 4) }
 
+    /// Everything the stroke can paint, with a margin for its width and an
+    /// arrow's head.
+    var paintedRect: CGRect {
+        guard let first = points.first else { return .null }
+        var box = CGRect(origin: first, size: .zero)
+        for point in points { box = box.union(CGRect(origin: point, size: .zero)) }
+        let margin = width / 2 + (kind == .arrow ? max(14, width * 4) : 0) + 2
+        return box.insetBy(dx: -margin, dy: -margin)
+    }
+
     /// The points the eraser measures against: the outline for shapes, the
     /// box around text, the polyline otherwise.
     var hitOutline: [CGPoint] {
@@ -165,9 +175,16 @@ struct WhiteboardDocument: Codable, Equatable, Sendable {
 
     /// Removes strokes that pass within `radius` of `point` on the current page.
     mutating func erase(at point: CGPoint, radius: Double) {
-        currentPage.strokes.removeAll { stroke in
-            Self.distance(from: point, to: stroke.hitOutline) <= radius + stroke.width / 2
-        }
+        currentPage.strokes.removeAll { Self.isHit($0, at: point, radius: radius) }
+    }
+
+    /// Whether the eraser touches anything at `point`.
+    func hasStroke(at point: CGPoint, radius: Double) -> Bool {
+        currentPage.strokes.contains { Self.isHit($0, at: point, radius: radius) }
+    }
+
+    private static func isHit(_ stroke: WhiteboardStroke, at point: CGPoint, radius: Double) -> Bool {
+        distance(from: point, to: stroke.hitOutline) <= radius + stroke.width / 2
     }
 
     /// Shortest distance from `point` to the polyline through `points`
@@ -191,6 +208,28 @@ enum WhiteboardRenderer {
     /// Draws `page` into `context`, which must use a top-left origin and the
     /// page's canvas coordinates (1600 × 1000).
     static func draw(_ page: WhiteboardPage, in context: CGContext) {
+        drawBackground(page, screenshot: screenshot(of: page), in: context)
+        draw(page.strokes[...], in: context)
+    }
+
+    static func screenshot(of page: WhiteboardPage) -> CGImage? {
+        guard let data = page.imagePNG,
+              let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        return CGImageSourceCreateImageAtIndex(source, 0, nil)
+    }
+
+    static func draw(_ strokes: ArraySlice<WhiteboardStroke>, in context: CGContext) {
+        context.saveGState()
+        context.setLineCap(.round)
+        context.setLineJoin(.round)
+        for stroke in strokes {
+            self.stroke(stroke, in: context)
+        }
+        context.restoreGState()
+    }
+
+    /// The page without its strokes: colour, grid or lines, screenshot.
+    static func drawBackground(_ page: WhiteboardPage, screenshot: CGImage?, in context: CGContext) {
         let size = WhiteboardDocument.canvasSize
         let rect = CGRect(origin: .zero, size: size)
         context.saveGState()
@@ -217,9 +256,7 @@ enum WhiteboardRenderer {
             break
         }
 
-        if let data = page.imagePNG,
-           let source = CGImageSourceCreateWithData(data as CFData, nil),
-           let image = CGImageSourceCreateImageAtIndex(source, 0, nil) {
+        if let image = screenshot {
             let fit = aspectFit(CGSize(width: image.width, height: image.height), in: rect.insetBy(dx: 40, dy: 40))
             context.saveGState()
             // Images draw bottom-up; flip locally inside the image rect.
@@ -227,12 +264,6 @@ enum WhiteboardRenderer {
             context.scaleBy(x: 1, y: -1)
             context.draw(image, in: CGRect(origin: .zero, size: fit.size))
             context.restoreGState()
-        }
-
-        context.setLineCap(.round)
-        context.setLineJoin(.round)
-        for stroke in page.strokes {
-            self.stroke(stroke, in: context)
         }
         context.restoreGState()
     }
@@ -247,11 +278,10 @@ enum WhiteboardRenderer {
         context.beginPath()
         switch stroke.kind {
         case .free:
-            context.move(to: first)
             if stroke.points.count == 1 {
-                context.addLine(to: CGPoint(x: first.x + 0.1, y: first.y))
+                context.addLines(between: [first, CGPoint(x: first.x + 0.1, y: first.y)])
             } else {
-                context.addLines(between: stroke.points)
+                context.addPath(StrokePath.path(through: stroke.points))
             }
             context.strokePath()
         case .line:

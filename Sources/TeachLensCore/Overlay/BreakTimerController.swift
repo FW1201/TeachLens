@@ -220,6 +220,7 @@ private final class BreakTimerView: NSView {
     private var timer: Timer?
     private var remainingSeconds: Int
     private var playedSoundAtZero = false
+    private var scrollStepper = ScrollStepper(pointsPerStep: 24)
 
     override var acceptsFirstResponder: Bool { true }
     override var isFlipped: Bool { true }
@@ -318,12 +319,8 @@ private final class BreakTimerView: NSView {
     }
 
     override func scrollWheel(with event: NSEvent) {
-        let delta = event.scrollingDeltaY == 0 ? event.deltaY : event.scrollingDeltaY
-        if delta > 0 {
-            adjustByMinutes(1)
-        } else if delta < 0 {
-            adjustByMinutes(-1)
-        }
+        let steps = scrollStepper.steps(for: event)
+        if steps != 0 { adjustByMinutes(steps) }
     }
 
     private func tick() {

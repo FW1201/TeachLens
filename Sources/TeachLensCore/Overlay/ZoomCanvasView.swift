@@ -1,8 +1,32 @@
 import AppKit
+import CoreImage
 
+/// Draws the region being snipped (dimming, border, dictation badge) above the
+/// zoomed picture. Lets every event through to the canvas.
+@MainActor
+private final class RegionSelectionView: NSView {
+    var onDraw: ((CGContext) -> Void)?
+
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let context = NSGraphicsContext.current?.cgContext else { return }
+        onDraw?(context)
+    }
+}
+
+/// The zoom and draw overlay's input: pointer, keys, drawing and typing. The
+/// picture itself is `ZoomSceneView`.
 @MainActor
 final class ZoomCanvasView: NSView {
     private var capturedFrame: CapturedFrame
+    let sceneView: ZoomSceneView
+    private let selectionView: RegionSelectionView
+    /// The live frame on screen, kept until the next one replaces it.
+    private var liveFrame: LiveFrame?
+    private var liveFrameConverted = false
+    private lazy var imageContext = CIContext(options: [.useSoftwareRenderer: false])
     private let viewportController: ZoomViewportController
     private let annotationController: AnnotationController
     private let userSelectedResourceAccess: UserSelectedResourceAccess
@@ -12,7 +36,11 @@ final class ZoomCanvasView: NSView {
     private var latestCursorLocation: CGPoint?
     private var pointerViewPoint: CGPoint = .zero
     private var isDrawingMode = false
-    private var isStroking = false
+    /// While a stroke is drawn, macOS delivers every pointer position instead
+    /// of merging the ones between two screen refreshes.
+    private var isStroking = false {
+        didSet { if isStroking != oldValue { NSEvent.isMouseCoalescingEnabled = !isStroking } }
+    }
     /// The tool of the in-progress stroke, used to hide the pen cursor while a
     /// shape (line/arrow/rectangle/ellipse) is being dragged out.
     private var activeStrokeTool: AnnotationTool?
@@ -26,20 +54,21 @@ final class ZoomCanvasView: NSView {
     private var liveZoomClickThrough = false
     /// Region-snip state: while active, a drag selects a rectangle of the
     /// current viewport to copy or save.
-    private var isSelectingRegion = false
+    private var isSelectingRegion = false { didSet { refreshSelection() } }
     private var regionAction: SnipAction = .copyImage
     private var regionAnchor: CGPoint?
-    private var regionRect: CGRect = .zero
+    private var regionRect: CGRect = .zero { didSet { refreshSelection() } }
     private var regionCursorLease: CrosshairCursorLease?
     private var onRegionSnipFinished: (() -> Void)?
     private var regionDictationKeyGate = SnipDictationKeyGate()
     private var regionDictationSession: SnipDictationSession?
-    private var regionDictationBadge: SnipDictationBadge?
+    private var regionDictationBadge: SnipDictationBadge? { didSet { refreshSelection() } }
     private var regionPendingDictationImage: CGImage?
     private var regionSelectionLocked = false
     private var regionErrorDismissTask: Task<Void, Never>?
     private var regionDictationGeneration = 0
     private var scrollZoomAccumulator: CGFloat = 0
+    private var scrollStepper = ScrollStepper()
     private let smoothImage: Bool
 
     private enum BlankScreen {
@@ -109,7 +138,13 @@ final class ZoomCanvasView: NSView {
         self.settingsStore = settingsStore
         self.permissionService = permissionService
         self.commandSink = commandSink
+        self.sceneView = ZoomSceneView(frame: frameRect, smoothImage: smoothImage)
+        self.selectionView = RegionSelectionView(frame: frameRect)
         super.init(frame: frameRect)
+        sceneView.setImage(capturedFrame.image)
+        selectionView.isHidden = true
+        selectionView.autoresizingMask = [.width, .height]
+        selectionView.onDraw = { [weak self] context in self?.drawRegionSelection(in: context) }
         // Anchor the initial zoom on the current cursor position so the view
         // does not jump when the mouse first moves after the hotkey activates.
         latestCursorLocation = NSEvent.mouseLocation
@@ -120,13 +155,21 @@ final class ZoomCanvasView: NSView {
         fatalError("init(coder:) has not been implemented")
     }
 
-    /// Replaces the displayed screen image with a freshly captured live frame.
-    /// Used by live zoom, where the magnified content keeps updating instead of
-    /// being a frozen snapshot. The display geometry is unchanged, so only the
-    /// pixels are swapped and a redraw is requested.
-    func updateLiveImage(_ image: CGImage) {
-        capturedFrame.image = image
-        needsDisplay = true
+    /// Shows a freshly captured live frame. The surface goes to the screen as
+    /// it is, without a copy.
+    func updateLiveFrame(_ frame: LiveFrame) {
+        liveFrame = frame
+        liveFrameConverted = false
+        if let surface = CVPixelBufferGetIOSurface(frame.pixelBuffer)?.takeUnretainedValue() {
+            sceneView.setImage(surface)
+        } else {
+            sceneView.setImage(displayedImage())
+        }
+    }
+
+    private func refreshSelection() {
+        selectionView.isHidden = !isSelectingRegion
+        if isSelectingRegion { selectionView.needsDisplay = true }
     }
 
     /// Toggles drawing mode from outside (e.g. the draw hotkey while live
@@ -145,9 +188,54 @@ final class ZoomCanvasView: NSView {
 
     override var isFlipped: Bool { true }
 
-    override func draw(_ dirtyRect: NSRect) {
-        guard let context = NSGraphicsContext.current?.cgContext else { return }
+    /// The canvas, with the picture beneath it and the region selection above.
+    /// The picture can't be a subview: it needs an unflipped parent.
+    func makeContainer() -> NSView {
+        let container = NSView(frame: frame)
+        container.wantsLayer = true
+        autoresizingMask = [.width, .height]
+        for view: NSView in [sceneView, self, selectionView] as [NSView] {
+            view.frame = container.bounds
+            container.addSubview(view)
+        }
+        return container
+    }
 
+    // The canvas itself only takes input. AppKit calls `updateLayer` at most
+    // once per screen refresh however often `needsDisplay` is set.
+    override var wantsUpdateLayer: Bool { true }
+
+    override func updateLayer() {
+        let source = viewportController.sourceRect(for: bounds, cursorLocation: latestCursorLocation)
+        var scene = ZoomSceneView.Scene(source: source, annotations: annotationController.visibleAnnotations)
+        scene.blank = blankScreen?.fillColor
+        scene.zooming = viewportController.isAnimatingZoom
+        let color = annotationController.currentStyle.color.nsColor
+        if interactionMode == .typing, let caret = annotationController.typingCaret() {
+            scene.caret = (origin: caret.origin, height: caret.height, color: color)
+        }
+        if isDrawingMode && !isDrawingShapeStroke {
+            scene.pen = (center: pointerViewPoint, width: annotationController.currentStyle.rootWidth, color: color)
+        }
+        sceneView.update(scene)
+    }
+
+    /// The image on screen. A live frame is converted only when someone needs
+    /// its pixels (copy, save, record).
+    private func displayedImage() -> CGImage {
+        if let liveFrame, !liveFrameConverted {
+            let image = CIImage(cvPixelBuffer: liveFrame.pixelBuffer)
+            if let converted = imageContext.createCGImage(image, from: image.extent) {
+                capturedFrame.image = converted
+                liveFrameConverted = true
+            }
+        }
+        return capturedFrame.image
+    }
+
+    /// Draws what the overlay shows into a bitmap context with a top-left
+    /// origin, for snapshots and recordings.
+    private func render(in context: CGContext) {
         context.interpolationQuality = smoothImage ? .high : .none
 
         let source = viewportController.sourceRect(for: bounds, cursorLocation: latestCursorLocation)
@@ -160,19 +248,16 @@ final class ZoomCanvasView: NSView {
             context.setFillColor(NSColor.black.cgColor)
             context.fill(bounds)
 
+            let image = displayedImage()
             let scaledSource = source.applying(CGAffineTransform(scaleX: capturedFrame.display.scaleFactor, y: capturedFrame.display.scaleFactor))
 
-            // The view is flipped (top-left origin) so annotations share the same
+            // The context is flipped (top-left origin) so annotations share the same
             // coordinate space as the captured image. A CGImage draws upside down in
             // a flipped context, so flip vertically around the bounds while drawing it.
             context.saveGState()
             context.translateBy(x: 0, y: bounds.height)
             context.scaleBy(x: 1, y: -1)
-            if let cropped = capturedFrame.image.cropping(to: scaledSource) {
-                context.draw(cropped, in: bounds)
-            } else {
-                context.draw(capturedFrame.image, in: bounds)
-            }
+            context.draw(image.cropping(to: scaledSource) ?? image, in: bounds)
             context.restoreGState()
         }
 
@@ -268,6 +353,8 @@ final class ZoomCanvasView: NSView {
         let tool = gestureTool(for: event) ?? annotationController.currentTool
         let point = contentPoint(for: event)
         annotationController.setInsertionPoint(point)
+        // 1.5 points on screen, whatever the zoom level.
+        annotationController.pointSpacing = 1.5 / viewportController.zoomFactor
         annotationController.begin(at: point, tool: tool)
         isStroking = true
         activeStrokeTool = tool
@@ -348,21 +435,13 @@ final class ZoomCanvasView: NSView {
 
     override func scrollWheel(with event: NSEvent) {
         if interactionMode == .typing {
-            if event.scrollingDeltaY > 0 {
-                commandSink(.increaseFontSize)
-            } else if event.scrollingDeltaY < 0 {
-                commandSink(.decreaseFontSize)
-            }
+            sendSteps(for: event, up: .increaseFontSize, down: .decreaseFontSize)
             needsDisplay = true
             return
         }
 
         if isDrawingMode {
-            if event.scrollingDeltaY > 0 {
-                commandSink(.increasePenWidth)
-            } else if event.scrollingDeltaY < 0 {
-                commandSink(.decreasePenWidth)
-            }
+            sendSteps(for: event, up: .increasePenWidth, down: .decreasePenWidth)
             needsDisplay = true
             return
         }
@@ -393,6 +472,11 @@ final class ZoomCanvasView: NSView {
             commandSink(delta > 0 ? .zoomIn : .zoomOutOrExit)
         }
         needsDisplay = true
+    }
+
+    private func sendSteps(for event: NSEvent, up: AppCommand, down: AppCommand) {
+        let steps = scrollStepper.steps(for: event)
+        for _ in 0..<abs(steps) { commandSink(steps > 0 ? up : down) }
     }
 
     override func keyDown(with event: NSEvent) {
@@ -747,6 +831,7 @@ final class ZoomCanvasView: NSView {
         regionDictationSession?.cancel()
         regionDictationSession = nil
         popRegionCursor()
+        isStroking = false
         stopLiveMouseTracking()
         stopDrawingRightClickMonitor()
         showSystemCursor()
@@ -867,15 +952,28 @@ final class ZoomCanvasView: NSView {
     /// Snapshots exactly what the overlay is displaying (magnified image plus
     /// annotations) at the view's backing resolution.
     private func captureViewportImage() -> CGImage? {
-        guard let rep = bitmapImageRepForCachingDisplay(in: bounds) else { return nil }
-        cacheDisplay(in: bounds, to: rep)
-        return rep.cgImage
+        let scale = window?.backingScaleFactor ?? capturedFrame.display.scaleFactor
+        let width = Int((bounds.width * scale).rounded()), height = Int((bounds.height * scale).rounded())
+        let bitmapInfo = CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        func makeContext(_ space: CGColorSpace?) -> CGContext? {
+            guard let space, space.model == .rgb, width > 0, height > 0 else { return nil }
+            return CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                             space: space, bitmapInfo: bitmapInfo)
+        }
+        guard let context = makeContext(window?.colorSpace?.cgColorSpace)
+                ?? makeContext(CGColorSpace(name: CGColorSpace.sRGB)) else { return nil }
+        context.translateBy(x: 0, y: CGFloat(height))
+        context.scaleBy(x: scale, y: -scale)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: true)
+        render(in: context)
+        NSGraphicsContext.restoreGraphicsState()
+        return context.makeImage()
     }
 
     /// Snapshots the visible overlay for the recorder. `sourceRect` is a region
     /// recording crop in display points with a top-left origin.
     func captureRecordingImage(sourceRect: CGRect?) -> CGImage? {
-        displayIfNeeded()
         guard let image = captureViewportImage() else { return nil }
         guard let sourceRect else { return image }
 
@@ -940,8 +1038,6 @@ final class ZoomCanvasView: NSView {
         // Capture without the dimming/border UI, then restore it if dictation
         // must remain visible while Speech Recognition finalizes.
         isSelectingRegion = false
-        needsDisplay = true
-        displayIfNeeded()
         guard let full = captureViewportImage() else {
             endRegionSnip()
             return

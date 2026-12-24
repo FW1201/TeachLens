@@ -16,7 +16,8 @@ final class OverlayWindowController {
     private var zoomTimer: Timer?
     private var zoomAnimationCompletion: (() -> Void)?
 
-    private static let zoomFrameInterval: TimeInterval = 1.0 / 60.0
+    /// Fast enough for 120 Hz displays; redraws merge into one per refresh.
+    private static let zoomFrameInterval: TimeInterval = 1.0 / 120.0
 
     init(
         userSelectedResourceAccess: UserSelectedResourceAccess,
@@ -73,7 +74,7 @@ final class OverlayWindowController {
             permissionService: permissionService,
             commandSink: commandSink
         )
-        window.contentView = canvasView
+        window.contentView = canvasView.makeContainer()
         window.makeKeyAndOrderFront(nil)
         // Activate the app so NSCursor.hide() takes effect immediately; as a
         // menu-bar accessory the app is otherwise inactive and the hidden cursor
@@ -131,8 +132,8 @@ final class OverlayWindowController {
     }
 
     /// Pushes a freshly captured live frame to the canvas during live zoom.
-    func updateLiveImage(_ image: CGImage) {
-        canvasView?.updateLiveImage(image)
+    func updateLiveFrame(_ frame: LiveFrame) {
+        canvasView?.updateLiveFrame(frame)
     }
 
     /// Toggles drawing mode on the overlay (used by the draw hotkey while live

@@ -1,12 +1,12 @@
-import CoreImage
 import CoreMedia
+import CoreVideo
 @preconcurrency import ScreenCaptureKit
 
-/// A CGImage that is safe to hand across concurrency domains. CGImage is an
-/// immutable, thread-safe Core Foundation type, but it is not formally Sendable,
-/// so this box carries it from the capture queue to the main actor.
-struct SendableCGImage: @unchecked Sendable {
-    let image: CGImage
+/// One captured frame, still in graphics memory. The capture stream never
+/// writes to a buffer again while someone holds it, so it is safe to hand from
+/// the capture queue to the main actor.
+struct LiveFrame: @unchecked Sendable {
+    let pixelBuffer: CVPixelBuffer
 }
 
 /// Streams a live, continuously updating image of a display via ScreenCaptureKit.
@@ -18,12 +18,11 @@ struct SendableCGImage: @unchecked Sendable {
 /// back into itself.
 final class LiveCaptureSession: NSObject, SCStreamOutput, @unchecked Sendable {
     private var stream: SCStream?
-    private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
     private let sampleQueue = DispatchQueue(label: "com.teachlens.livecapture")
-    private let frameHandler: @MainActor (CGImage) -> Void
+    private let frameHandler: @MainActor (LiveFrame) -> Void
 
     /// - Parameter frameHandler: invoked on the main actor with each new frame.
-    init(frameHandler: @escaping @MainActor (CGImage) -> Void) {
+    init(frameHandler: @escaping @MainActor (LiveFrame) -> Void) {
         self.frameHandler = frameHandler
         super.init()
     }
@@ -49,7 +48,8 @@ final class LiveCaptureSession: NSObject, SCStreamOutput, @unchecked Sendable {
         configuration.height = Int(display.frame.height * display.scaleFactor)
         configuration.showsCursor = false
         configuration.pixelFormat = kCVPixelFormatType_32BGRA
-        configuration.queueDepth = 3
+        // The overlay holds on to the frame it shows, so leave some to capture into.
+        configuration.queueDepth = 5
         configuration.minimumFrameInterval = CMTime(value: 1, timescale: 60)
 
         let stream = SCStream(filter: filter, configuration: configuration, delegate: nil)
@@ -71,13 +71,10 @@ final class LiveCaptureSession: NSObject, SCStreamOutput, @unchecked Sendable {
               sampleBuffer.isValid,
               let pixelBuffer = sampleBuffer.imageBuffer else { return }
 
-        let ciImage = CIImage(cvPixelBuffer: pixelBuffer)
-        guard let cgImage = ciContext.createCGImage(ciImage, from: ciImage.extent) else { return }
-
-        let boxed = SendableCGImage(image: cgImage)
+        let frame = LiveFrame(pixelBuffer: pixelBuffer)
         let handler = frameHandler
         Task { @MainActor in
-            handler(boxed.image)
+            handler(frame)
         }
     }
 }

@@ -20,6 +20,9 @@ final class ModeCoordinator {
         onToolsCaptureActivityChanged?(isSnipping || (mode != .idle && mode != .recording))
     }
     private var isExiting = false
+    /// The screen is being captured for an overlay that isn't up yet. A second
+    /// press in that moment must not start another one on top.
+    private var isActivating = false
     /// The mode to restore when leaving typing mode (zoom vs. draw-without-zoom).
     private var modeBeforeTyping: AppMode = .staticZoom
     /// The live screen-capture stream that feeds frames while in live zoom.
@@ -223,6 +226,7 @@ final class ModeCoordinator {
             animateExit()
             return
         }
+        guard !isActivating, !isSnipping else { return }
 
         guard ScreenRecordingPrompt.ensureGranted(permissionService) else {
             return
@@ -233,7 +237,9 @@ final class ModeCoordinator {
             return
         }
 
+        isActivating = true
         Task { @MainActor in
+            defer { isActivating = false }
             do {
                 let frame = try await captureDisplayForOverlay(display)
                 let settings = settingsStore.load()
@@ -270,6 +276,7 @@ final class ModeCoordinator {
             animateExit()
             return
         }
+        guard !isActivating, !isSnipping else { return }
 
         guard ScreenRecordingPrompt.ensureGranted(permissionService) else {
             return
@@ -280,7 +287,9 @@ final class ModeCoordinator {
             return
         }
 
+        isActivating = true
         Task { @MainActor in
+            var session: LiveCaptureSession?
             do {
                 // Capture one still frame for the initial display, then let the
                 // live stream keep refreshing the magnified content.
@@ -303,6 +312,7 @@ final class ModeCoordinator {
                     commandSink: { [weak self] command in self?.handle(command) }
                 )
                 mode = .liveZoom
+                isActivating = false
                 overlayController.updateInteractionMode(.liveZoom)
                 if settings.animateZoom {
                     overlayController.runZoomAnimation()
@@ -311,21 +321,34 @@ final class ModeCoordinator {
                 // Start streaming live frames into the overlay. The stream
                 // excludes the overlay window so it is never captured back
                 // into itself.
-                let session = LiveCaptureSession { [weak self] image in
+                let stream = LiveCaptureSession { [weak self] frame in
                     guard let self, self.mode == .liveZoom || self.isExiting else { return }
-                    self.overlayController.updateLiveImage(image)
+                    self.overlayController.updateLiveFrame(frame)
                 }
-                liveCaptureSession = session
+                session = stream
+                liveCaptureSession = stream
                 let excludedWindowNumbers = [
                     overlayController.overlayWindowNumber,
                     recordingController.webcamWindowNumberForScreenCaptureExclusion
                 ].compactMap { $0 } + (additionalCaptureExclusions?() ?? [])
-                try await session.start(display: display, excludingWindowNumbers: excludedWindowNumbers)
+                try await stream.start(display: display, excludingWindowNumbers: excludedWindowNumbers)
+                // Live zoom may have been closed while the stream was starting.
+                guard liveCaptureSession === stream else {
+                    await stream.stop()
+                    return
+                }
 
                 // Enable Control+Up/Down zoom while live zoom is on screen.
                 onBeginLiveZoomNavigation?()
             } catch {
-                stopLiveCapture()
+                if let session {
+                    // Closed meanwhile: nothing to take down or report.
+                    guard liveCaptureSession === session else { return }
+                } else {
+                    isActivating = false
+                }
+                // Take the overlay down first: it would cover the message.
+                exitActiveMode()
                 presentError(error)
             }
         }
@@ -344,6 +367,7 @@ final class ModeCoordinator {
             animateExit()
             return
         }
+        guard !isActivating, !isSnipping else { return }
 
         guard ScreenRecordingPrompt.ensureGranted(permissionService) else {
             return
@@ -354,7 +378,9 @@ final class ModeCoordinator {
             return
         }
 
+        isActivating = true
         Task { @MainActor in
+            defer { isActivating = false }
             do {
                 let frame = try await captureDisplayForOverlay(display)
                 let settings = settingsStore.load()
@@ -469,7 +495,7 @@ final class ModeCoordinator {
             return
         }
         switch mode {
-        case .idle:
+        case .idle where !isActivating:
             isSnipping = true
             snipController.begin(action: action) { [weak self] in
                 self?.isSnipping = false
@@ -530,8 +556,11 @@ final class ModeCoordinator {
             return
         }
 
+        guard !isActivating, !isSnipping else { return }
         let settings = settingsStore.load()
+        isActivating = true
         Task { @MainActor in
+            defer { isActivating = false }
             do {
                 try await breakTimerController.begin(settings: settings) { [weak self] in
                     self?.mode = .idle

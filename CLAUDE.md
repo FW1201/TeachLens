@@ -4,10 +4,10 @@ Read [`AGENTS.md`](AGENTS.md) first: build commands, code map and conventions.
 
 ## Status (2026-12-24)
 
-- `VERSION` is **`1.3.0-beta.6`**: batch 1 of 3 of the repair round the owner approved
-  (existing features only). Batch 1: click rings, keystroke accuracy, spotlight smoothness,
-  toolbar first click. Batch 2 (beta.7): zoom, pen and whiteboard. Batch 3 (beta.8): captions,
-  recording and the rest. Each batch is released on its own so the owner can test it.
+- `VERSION` is **`1.3.0-beta.7`**: batch 2 of 3 of the repair round the owner approved
+  (existing features only). Batch 1 (beta.6): click rings, keystroke accuracy, spotlight
+  smoothness, toolbar first click. Batch 2 (beta.7): zoom, pen and whiteboard. Batch 3 (beta.8):
+  captions, recording and the rest. Each batch is released on its own so the owner can test it.
 - Work branch: `claude/kind-wright-s320u2`, restarted from `main` after each merge.
   Open a draft PR for new work; merge only when the owner asks.
 - CI (`.github/workflows/build.yml`) builds on **macOS 26 only**. The macOS 15 job was dropped

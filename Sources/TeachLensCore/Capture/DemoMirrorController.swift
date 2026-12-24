@@ -50,7 +50,7 @@ private final class DemoMirrorImageView: NSView {
 }
 
 /// A CGImage that is safe to hand across concurrency domains, matching
-/// LiveCaptureSession's SendableCGImage.
+/// LiveCaptureSession's LiveFrame.
 private struct DemoMirrorSendableImage: @unchecked Sendable {
     let image: CGImage
 }

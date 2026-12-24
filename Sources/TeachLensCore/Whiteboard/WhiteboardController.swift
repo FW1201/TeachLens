@@ -1,4 +1,5 @@
 import AppKit
+import QuartzCore
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -90,6 +91,14 @@ final class WhiteboardModel: ObservableObject {
         canUndo = !undoStack.isEmpty
     }
 
+    /// Erases around `point`. Touching nothing publishes nothing, so moving the
+    /// eraser over empty paper costs no redraw.
+    func erase(at point: CGPoint, radius: Double) -> Bool {
+        guard document.hasStroke(at: point, radius: radius) else { return false }
+        document.erase(at: point, radius: radius)
+        return true
+    }
+
     func undo() {
         guard let last = undoStack.popLast() else { return }
         document = last
@@ -97,25 +106,102 @@ final class WhiteboardModel: ObservableObject {
     }
 }
 
+/// The stroke in progress and the laser, on a clear layer above the page. A
+/// drag redraws only the part of this layer that changed.
+@MainActor
+final class WhiteboardInkView: NSView {
+    var stroke: WhiteboardStroke?
+    /// Points with the time they were drawn. They fade and are never saved.
+    var laserTrails: [[(point: CGPoint, time: TimeInterval)]] = []
+    /// The page's place in this view; canvas points are scaled into it.
+    var pageRect: CGRect = .zero { didSet { if pageRect != oldValue { needsDisplay = true } } }
+
+    static let laserLife: TimeInterval = 1.2
+    static let laserWidth: CGFloat = 6
+    static let laserGlow: CGFloat = 16
+
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    private var scale: CGFloat { pageRect.width / WhiteboardDocument.canvasSize.width }
+
+    /// Redraws a part given in canvas coordinates.
+    func invalidate(_ canvas: CGRect) {
+        guard !canvas.isNull, !canvas.isEmpty else { return }
+        setNeedsDisplay(CGRect(x: pageRect.minX + canvas.minX * scale, y: pageRect.minY + canvas.minY * scale,
+                               width: canvas.width * scale, height: canvas.height * scale).insetBy(dx: -2, dy: -2))
+    }
+
+    /// Everything the laser covers right now, in canvas coordinates.
+    var laserRect: CGRect {
+        var box = CGRect.null
+        for trail in laserTrails {
+            for (point, _) in trail { box = box.union(CGRect(origin: point, size: .zero)) }
+        }
+        return box.isNull ? box : box.insetBy(dx: -Self.laserGlow, dy: -Self.laserGlow)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard stroke != nil || !laserTrails.isEmpty, let context = NSGraphicsContext.current?.cgContext else { return }
+        context.saveGState()
+        context.clip(to: pageRect)
+        context.translateBy(x: pageRect.minX, y: pageRect.minY)
+        context.scaleBy(x: scale, y: scale)
+        context.setLineCap(.round)
+        context.setLineJoin(.round)
+        if let stroke { WhiteboardRenderer.stroke(stroke, in: context) }
+        drawLaser(in: context)
+        context.restoreGState()
+    }
+
+    /// A comet tail: the trail thins out with age. It is painted in one solid
+    /// colour and blended as a whole, so joints between segments don't show.
+    private func drawLaser(in context: CGContext) {
+        guard !laserTrails.isEmpty else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        context.setStrokeColor(CGColor(red: 1, green: 0.15, blue: 0.2, alpha: 1))
+        for (width, alpha) in [(Self.laserGlow, 0.35), (Self.laserWidth, 1.0)] {
+            context.saveGState()
+            context.setAlpha(alpha)
+            context.beginTransparencyLayer(in: laserRect, auxiliaryInfo: nil)
+            for trail in laserTrails {
+                guard var previous = trail.first?.point else { continue }
+                for (point, time) in trail {
+                    let left = CGFloat(max(0, 1 - (now - time) / Self.laserLife))
+                    context.setLineWidth(max(0.5, width * left))
+                    // A lone point still shows as a dot.
+                    context.strokeLineSegments(between: [previous, previous == point ? CGPoint(x: point.x + 0.1, y: point.y) : point])
+                    previous = point
+                }
+            }
+            context.endTransparencyLayer()
+            context.restoreGState()
+        }
+    }
+}
+
 /// The drawing surface. Maps the view to the fixed page canvas (aspect fit).
 ///
-/// Performance: the page (background, screenshot and finished strokes) is
-/// rendered once into a bitmap at the view's pixel size and reused, so a drag
-/// only draws that bitmap plus the stroke in progress instead of decoding the
-/// screenshot and re-stroking every line on every mouse event.
+/// Performance: the page lives in a bitmap at the view's pixel size. A finished
+/// stroke is added to it, so its cost doesn't grow with the page; only undo,
+/// erasing or another page start the bitmap over. The stroke in progress and
+/// the laser are drawn by `WhiteboardInkView`, so a drag doesn't touch the page.
 final class WhiteboardCanvasView: NSView, NSTextFieldDelegate {
     var model: WhiteboardModel?
     var onChange: (() -> Void)?
-    private var activeStroke: WhiteboardStroke?
+    private let ink = WhiteboardInkView(frame: .zero)
     private var cachedPage: WhiteboardPage?
     private var cachedPixelSize: CGSize = .zero
+    private var cachedContext: CGContext?
     private var cachedImage: CGImage?
+    /// The decoded screenshot of the page last drawn.
+    private var screenshot: (data: Data, image: CGImage)?
+    /// How often the bitmap was started over; self-tests check that adding a
+    /// stroke doesn't.
+    private(set) var fullPageDraws = 0
 
-    /// Laser trails: points with the time they were drawn. They fade and are
-    /// never saved.
-    private var laserTrails: [[(point: CGPoint, time: TimeInterval)]] = []
-    private var laserTimer: Timer?
-    static let laserLife: TimeInterval = 1.2
+    private var laserLink: CADisplayLink?
+    private var laserPressed = false
 
     /// The text box being typed into, and where (canvas coordinates).
     private var textField: NSTextField?
@@ -126,6 +212,21 @@ final class WhiteboardCanvasView: NSView, NSTextFieldDelegate {
     /// Pointer moves shorter than this (canvas points) don't add a point.
     static let minimumPointSpacing: CGFloat = 1.2
     static let eraserRadius: Double = 14
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        addSubview(ink)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        ink.frame = bounds
+        ink.pageRect = pageRect
+    }
 
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
@@ -156,26 +257,45 @@ final class WhiteboardCanvasView: NSView, NSTextFieldDelegate {
 
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
-        cachedImage = nil
+        cachedContext = nil
         needsDisplay = true
     }
 
-    private func pageImage(_ page: WhiteboardPage, pixelSize: CGSize) -> CGImage? {
-        if let cachedImage, cachedPixelSize == pixelSize, cachedPage == page { return cachedImage }
-        let width = Int(pixelSize.width), height = Int(pixelSize.height)
-        guard width > 0, height > 0,
-              let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
-                                      space: CGColorSpaceCreateDeviceRGB(),
-                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
-        context.interpolationQuality = .high
-        context.translateBy(x: 0, y: CGFloat(height))
-        context.scaleBy(x: CGFloat(width) / WhiteboardDocument.canvasSize.width,
-                        y: -CGFloat(height) / WhiteboardDocument.canvasSize.height)
-        WhiteboardRenderer.draw(page, in: context)
-        cachedImage = context.makeImage()
+    /// The page as a bitmap, brought up to date with as little drawing as possible.
+    func pageImage(_ page: WhiteboardPage, pixelSize: CGSize) -> CGImage? {
+        if let cachedContext, cachedPixelSize == pixelSize, let old = cachedPage,
+           old.background == page.background, old.imagePNG == page.imagePNG,
+           page.strokes.starts(with: old.strokes) {
+            if page.strokes.count == old.strokes.count, let cachedImage { return cachedImage }
+            cachedImage = nil
+            WhiteboardRenderer.draw(page.strokes[old.strokes.count...], in: cachedContext)
+        } else {
+            let width = Int(pixelSize.width), height = Int(pixelSize.height)
+            guard width > 0, height > 0,
+                  let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                          space: CGColorSpaceCreateDeviceRGB(),
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+            context.interpolationQuality = .high
+            context.translateBy(x: 0, y: CGFloat(height))
+            context.scaleBy(x: CGFloat(width) / WhiteboardDocument.canvasSize.width,
+                            y: -CGFloat(height) / WhiteboardDocument.canvasSize.height)
+            WhiteboardRenderer.drawBackground(page, screenshot: decodedScreenshot(page), in: context)
+            WhiteboardRenderer.draw(page.strokes[...], in: context)
+            cachedContext = context
+            cachedPixelSize = pixelSize
+            fullPageDraws += 1
+        }
         cachedPage = page
-        cachedPixelSize = pixelSize
+        cachedImage = cachedContext?.makeImage()
         return cachedImage
+    }
+
+    private func decodedScreenshot(_ page: WhiteboardPage) -> CGImage? {
+        guard let data = page.imagePNG else { return nil }
+        if let screenshot, screenshot.data == data { return screenshot.image }
+        guard let image = WhiteboardRenderer.screenshot(of: page) else { return nil }
+        screenshot = (data, image)
+        return image
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -204,56 +324,59 @@ final class WhiteboardCanvasView: NSView, NSTextFieldDelegate {
             context.draw(image, in: CGRect(origin: .zero, size: rect.size))
             context.restoreGState()
         }
-        context.translateBy(x: rect.minX, y: rect.minY)
-        context.scaleBy(x: canvasScale, y: canvasScale)
-        context.setLineCap(.round)
-        context.setLineJoin(.round)
-        if let activeStroke {
-            WhiteboardRenderer.stroke(activeStroke, in: context)
-        }
-        drawLaser(in: context)
         context.restoreGState()
     }
 
-    // MARK: Laser
+    // MARK: Ink
 
-    private func drawLaser(in context: CGContext) {
-        guard !laserTrails.isEmpty else { return }
-        let now = ProcessInfo.processInfo.systemUptime
-        for trail in laserTrails {
-            for (a, b) in zip(trail, trail.dropFirst()) {
-                let age = now - b.time
-                guard age < Self.laserLife else { continue }
-                let alpha = CGFloat(1 - age / Self.laserLife)
-                context.setStrokeColor(CGColor(red: 1, green: 0.15, blue: 0.2, alpha: alpha * 0.35))
-                context.setLineWidth(16)
-                context.strokeLineSegments(between: [a.point, b.point])
-                context.setStrokeColor(CGColor(red: 1, green: 0.15, blue: 0.2, alpha: alpha))
-                context.setLineWidth(6)
-                context.strokeLineSegments(between: [a.point, b.point])
-            }
-        }
+    /// Shows the stroke in progress (nil removes it).
+    private func setActiveStroke(_ stroke: WhiteboardStroke?, changed: CGRect) {
+        ink.stroke = stroke
+        ink.invalidate(changed)
     }
 
-    private func startLaserTimer() {
-        guard laserTimer == nil else { return }
-        let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.laserTick() }
-        }
-        RunLoop.main.add(timer, forMode: .common)
-        laserTimer = timer
+    private func startLaser() {
+        guard laserLink == nil else { return }
+        let link = displayLink(target: self, selector: #selector(laserTick(_:)))
+        link.add(to: .main, forMode: .common)
+        laserLink = link
     }
 
-    private func laserTick() {
+    private func stopLaser() {
+        laserLink?.invalidate()
+        laserLink = nil
+        laserPressed = false
+        ink.laserTrails = []
+        ink.needsDisplay = true
+    }
+
+    @objc private func laserTick(_ link: CADisplayLink) {
         let now = ProcessInfo.processInfo.systemUptime
-        laserTrails = laserTrails
-            .map { trail in trail.filter { now - $0.time < Self.laserLife } }
+        let before = ink.laserRect
+        // While the button is held the dot stays under the pointer.
+        if laserPressed, let last = ink.laserTrails.indices.last, let point = ink.laserTrails[last].indices.last {
+            ink.laserTrails[last][point].time = now
+        }
+        ink.laserTrails = ink.laserTrails
+            .map { trail in trail.filter { now - $0.time < WhiteboardInkView.laserLife } }
             .filter { !$0.isEmpty }
-        needsDisplay = true
-        if laserTrails.isEmpty {
-            laserTimer?.invalidate()
-            laserTimer = nil
+        ink.invalidate(before.union(ink.laserRect))
+        if ink.laserTrails.isEmpty { stopLaser() }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        // The display link keeps its target alive, so it must not outlive the window.
+        if window == nil {
+            stopLaser()
+            setGestureActive(false)
         }
+    }
+
+    /// While drawing, macOS delivers every pointer position instead of merging
+    /// the ones between two screen refreshes.
+    private func setGestureActive(_ active: Bool) {
+        NSEvent.isMouseCoalescingEnabled = !active
     }
 
     // MARK: Text
@@ -318,8 +441,10 @@ final class WhiteboardCanvasView: NSView, NSTextFieldDelegate {
         let point = canvasPoint(event)
         switch model.tool {
         case .laser:
-            laserTrails.append([(point, ProcessInfo.processInfo.systemUptime)])
-            startLaserTimer()
+            ink.laserTrails.append([(point, ProcessInfo.processInfo.systemUptime)])
+            laserPressed = true
+            setGestureActive(true)
+            startLaser()
             return
         case .text:
             beginText(at: point)
@@ -327,57 +452,65 @@ final class WhiteboardCanvasView: NSView, NSTextFieldDelegate {
         default:
             break
         }
+        setGestureActive(true)
         model.checkpoint()
         switch model.tool {
         case .eraser:
-            model.document.erase(at: point, radius: Self.eraserRadius)
+            erase(at: point)
         case .line, .arrow, .rectangle:
-            activeStroke = WhiteboardStroke(points: [point, point], color: model.color, width: model.width,
-                                            isHighlighter: false, kind: model.tool.strokeKind)
+            setActiveStroke(WhiteboardStroke(points: [point, point], color: model.color, width: model.width,
+                                             isHighlighter: false, kind: model.tool.strokeKind), changed: .null)
         case .pen, .highlighter:
             let highlighter = model.tool == .highlighter
-            activeStroke = WhiteboardStroke(points: [point], color: model.color,
-                                            width: highlighter ? max(16, model.width * 4) : model.width,
-                                            isHighlighter: highlighter)
+            let stroke = WhiteboardStroke(points: [point], color: model.color,
+                                          width: highlighter ? max(16, model.width * 4) : model.width,
+                                          isHighlighter: highlighter)
+            setActiveStroke(stroke, changed: stroke.paintedRect)
         case .laser, .text:
             break
         }
-        needsDisplay = true
     }
 
     override func mouseDragged(with event: NSEvent) {
         guard let model else { return }
         let point = canvasPoint(event)
-        switch model.tool {
-        case .eraser:
-            model.document.erase(at: point, radius: Self.eraserRadius)
-            needsDisplay = true
-        case .laser:
-            guard !laserTrails.isEmpty else { return }
-            laserTrails[laserTrails.count - 1].append((point, ProcessInfo.processInfo.systemUptime))
-            needsDisplay = true
-        case .line, .arrow, .rectangle:
-            guard var stroke = activeStroke else { return }
-            stroke.points[stroke.points.count - 1] = point
-            activeStroke = stroke
-            needsDisplay = true
-        case .pen, .highlighter:
-            guard var stroke = activeStroke else { return }
-            // Skip sub-pixel moves: high-rate trackpads send many, and every
-            // point costs memory, save time and drawing time later.
-            if let last = stroke.points.last,
-               hypot(point.x - last.x, point.y - last.y) < Self.minimumPointSpacing { return }
-            stroke.points.append(point)
-            activeStroke = stroke
-            needsDisplay = true
-        case .text:
-            break
+        if model.tool == .eraser {
+            erase(at: point)
+        } else if model.tool == .laser {
+            guard laserPressed, let last = ink.laserTrails.indices.last else { return }
+            ink.laserTrails[last].append((point, ProcessInfo.processInfo.systemUptime))
+        } else if var stroke = ink.stroke {
+            // Let go of the drawn copy so adding a point doesn't duplicate them all.
+            ink.stroke = nil
+            var changed = CGRect.null
+            if stroke.kind == .free {
+                StrokePath.append(point, to: &stroke.points, spacing: Self.minimumPointSpacing)
+                // A new point bends the curve back to the two before it.
+                var tail = stroke
+                tail.points = Array(stroke.points.suffix(4))
+                changed = tail.paintedRect
+            } else {
+                changed = stroke.paintedRect
+                stroke.points[stroke.points.count - 1] = point
+                changed = changed.union(stroke.paintedRect)
+            }
+            setActiveStroke(stroke, changed: changed)
         }
     }
 
+    private func erase(at point: CGPoint) {
+        if model?.erase(at: point, radius: Self.eraserRadius) == true { needsDisplay = true }
+    }
+
     override func mouseUp(with event: NSEvent) {
-        guard let model, model.tool != .laser, model.tool != .text else { return }
-        if let stroke = activeStroke {
+        setGestureActive(false)
+        guard let model else { return }
+        if laserPressed {
+            laserPressed = false
+            return
+        }
+        guard model.tool != .laser, model.tool != .text else { return }
+        if let stroke = ink.stroke {
             let first = stroke.points.first ?? .zero, last = stroke.points.last ?? .zero
             // A shape needs a real drag; a click without one adds nothing.
             if stroke.kind == .free || hypot(last.x - first.x, last.y - first.y) > 3 {
@@ -385,7 +518,7 @@ final class WhiteboardCanvasView: NSView, NSTextFieldDelegate {
             } else {
                 model.discardCheckpointIfUnchanged()
             }
-            activeStroke = nil
+            setActiveStroke(nil, changed: stroke.paintedRect)
         } else {
             model.discardCheckpointIfUnchanged()
         }
@@ -421,7 +554,7 @@ struct WhiteboardCanvas: NSViewRepresentable {
     let onChange: () -> Void
 
     func makeNSView(context: Context) -> WhiteboardCanvasView {
-        let view = WhiteboardCanvasView()
+        let view = WhiteboardCanvasView(frame: .zero)
         view.model = model
         view.onChange = onChange
         return view
@@ -889,7 +1022,9 @@ final class WhiteboardController: NSObject, NSWindowDelegate {
         window?.orderOut(nil)
         Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 350_000_000)
-            let displayID = CGMainDisplayID()
+            // The screen students see, or the one the teacher is working on;
+            // not always the main display.
+            let displayID = PresentationDisplay.screen().flatMap(PresentationDisplay.displayID) ?? CGMainDisplayID()
             let image = CGDisplayCreateImage(displayID)
             window?.makeKeyAndOrderFront(nil)
             guard let self else { return }
