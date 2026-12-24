@@ -4,6 +4,7 @@ import SwiftUI
 /// Each global shortcut set in the tool panes.
 enum ToolHotKey: CaseIterable, Sendable {
     case zoom, live, draw, breakTimer, snip, snipOcr, record, panorama, demoMirror
+    case whiteboard, countdown, hideOverlays
     #if !TEACHLENS_APP_STORE
     case demoType
     #endif
@@ -21,6 +22,9 @@ enum ToolHotKey: CaseIterable, Sendable {
         case .record: return ["Record Screen", "Record Region"]
         case .panorama: return ["Panorama", "Panorama to File"]
         case .demoMirror: return ["DemoMirror", "DemoMirror Region", "DemoMirror Window"]
+        case .whiteboard: return ["Whiteboard"]
+        case .countdown: return ["Class Countdown"]
+        case .hideOverlays: return ["Hide Overlays"]
         #if !TEACHLENS_APP_STORE
         case .demoType: return ["DemoType", "DemoType Reset"]
         #endif
@@ -30,7 +34,7 @@ enum ToolHotKey: CaseIterable, Sendable {
     /// Shortcuts that may be switched off (key code 0).
     var isOptional: Bool {
         switch self {
-        case .snipOcr: return true
+        case .snipOcr, .whiteboard, .countdown, .hideOverlays: return true
         #if !TEACHLENS_APP_STORE
         case .demoType: return true
         #endif
@@ -153,6 +157,9 @@ final class ToolSettingsModel: NSObject, ObservableObject {
         case .record: return (settings.recordHotKeyCode, settings.recordHotKeyModifiers)
         case .panorama: return (settings.panoramaHotKeyCode, settings.panoramaHotKeyModifiers)
         case .demoMirror: return (settings.demoMirrorHotKeyCode, settings.demoMirrorHotKeyModifiers)
+        case .whiteboard: return (settings.whiteboardHotKeyCode, settings.whiteboardHotKeyModifiers)
+        case .countdown: return (settings.countdownHotKeyCode, settings.countdownHotKeyModifiers)
+        case .hideOverlays: return (settings.hideOverlaysHotKeyCode, settings.hideOverlaysHotKeyModifiers)
         #if !TEACHLENS_APP_STORE
         case .demoType: return (settings.demoTypeHotKeyCode, settings.demoTypeHotKeyModifiers)
         #endif
@@ -171,6 +178,9 @@ final class ToolSettingsModel: NSObject, ObservableObject {
             case .record: settings.recordHotKeyCode = code; settings.recordHotKeyModifiers = modifiers
             case .panorama: settings.panoramaHotKeyCode = code; settings.panoramaHotKeyModifiers = modifiers
             case .demoMirror: settings.demoMirrorHotKeyCode = code; settings.demoMirrorHotKeyModifiers = modifiers
+            case .whiteboard: settings.whiteboardHotKeyCode = code; settings.whiteboardHotKeyModifiers = modifiers
+            case .countdown: settings.countdownHotKeyCode = code; settings.countdownHotKeyModifiers = modifiers
+            case .hideOverlays: settings.hideOverlaysHotKeyCode = code; settings.hideOverlaysHotKeyModifiers = modifiers
             #if !TEACHLENS_APP_STORE
             case .demoType: settings.demoTypeHotKeyCode = code; settings.demoTypeHotKeyModifiers = modifiers
             #endif
@@ -383,7 +393,7 @@ private struct ToolPane<Content: View>: View {
 }
 
 /// "Shortcut  [⌨ ⌃1]" with recording state and any clash message.
-private struct HotKeyRow: View {
+struct HotKeyRow: View {
     @ObservedObject var model: ToolSettingsModel
     let title: String
     let hotKey: ToolHotKey
@@ -454,6 +464,7 @@ struct GeneralToolPane: View {
                 } label: {
                     Label(L10n.t("Language", "語言"), systemImage: "globe")
                 }
+                HotKeyRow(model: model, title: L10n.t("Hide everything students see", "隱藏所有畫面提示"), hotKey: .hideOverlays)
             }
             Section(L10n.t("About", "關於")) {
                 LabeledContent(L10n.t("Version", "版本"), value: "\(AppInfo.version) (\(AppInfo.commit))")
@@ -500,12 +511,14 @@ struct LiveZoomToolPane: View {
 
 struct DrawToolPane: View {
     @ObservedObject var model: ToolSettingsModel
+    @AppStorage(PenPalette.preference) private var showsPalette = true
 
     var body: some View {
         ToolPane(help: L10n.t("Left-click to draw, right-click to stop; ⌘Z undoes, E erases all.",
                               "左鍵開始畫，右鍵結束；⌘Z 復原，E 全部清除。")) {
             Section {
                 HotKeyRow(model: model, title: L10n.t("Draw without zoom", "不放大直接畫"), hotKey: .draw)
+                Toggle(L10n.t("Show the pen palette while drawing", "畫圖時顯示畫筆工具盤"), isOn: $showsPalette)
             }
             Section(L10n.t("While drawing", "畫筆操作")) {
                 tip("lineweight", L10n.t("Pen width", "筆寬"), L10n.t("Mouse wheel, [ and ], or Shift+↑/↓", "滑鼠滾輪、[ ]，或 Shift+↑／↓"))
@@ -608,6 +621,9 @@ struct BreakToolPane: View {
                 Toggle(L10n.t("Show time elapsed after it ends", "時間到後顯示已超過的時間"),
                        isOn: model.binding(\.breakShowExpiredTime))
             }
+            Section(L10n.t("Class countdown (in the corner)", "課堂倒數（角落小計時器）")) {
+                HotKeyRow(model: model, title: L10n.t("Shortcut", "快捷鍵"), hotKey: .countdown)
+            }
             Section(L10n.t("Look", "外觀")) {
                 colorPicker(L10n.t("Timer color", "計時器顏色"), \.breakTextColorRGB)
                 colorPicker(L10n.t("Background", "背景"), \.breakBackgroundColorRGB)
@@ -649,11 +665,18 @@ struct SnipToolPane: View {
     @ObservedObject var model: ToolSettingsModel
 
     var body: some View {
-        ToolPane(help: L10n.t("Drag a region to copy it; hold Shift to save a PNG. The OCR shortcut copies the text instead.",
-                              "拖曳範圍即複製；加 Shift 存成 PNG。文字辨識快捷鍵會改為複製文字。")) {
+        ToolPane(help: L10n.t("Drag a region, click a window, or press Return for the full screen. Hold Shift to save a PNG.",
+                              "拖曳框選、點一下選視窗，或按 Return 擷取全螢幕；加 Shift 存成 PNG。")) {
             Section {
                 HotKeyRow(model: model, title: L10n.t("Snip shortcut", "截圖快捷鍵"), hotKey: .snip)
                 HotKeyRow(model: model, title: L10n.t("Text recognition", "文字辨識快捷鍵"), hotKey: .snipOcr)
+                Toggle(isOn: Binding(get: { OcrService.joinsLines }, set: { OcrService.joinsLines = $0; model.objectWillChange.send() })) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(L10n.t("Join recognized lines into paragraphs", "辨識後把斷行合併成段落"))
+                        Text(L10n.t("Text recognition also reads QR codes.", "文字辨識也會讀取 QR 碼。"))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
             }
             Section {
                 Toggle(L10n.t("Dictate a note during clipboard snips", "截圖到剪貼簿時可以口述"),

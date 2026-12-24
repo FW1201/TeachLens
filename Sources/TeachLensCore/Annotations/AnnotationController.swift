@@ -1,5 +1,11 @@
 import AppKit
 
+/// One outline (or, without a line width, one filled area) of an annotation.
+struct AnnotationShape {
+    var path: CGPath
+    var lineWidth: CGFloat?
+}
+
 @MainActor
 final class AnnotationController {
     var currentTool: AnnotationTool = .pen
@@ -14,12 +20,22 @@ final class AnnotationController {
     var typingFontName: String = ""
 
     private var annotations: [Annotation] = []
+    /// What "clear" removed, so Undo can bring it back.
+    private var cleared: [Annotation] = []
     private var inProgress: Annotation?
     private var textAnnotationIndex: Int?
     private var insertionPoint: CGPoint = CGPoint(x: 120, y: 120)
 
+    /// Pen points closer together than this (content points) are merged.
+    var pointSpacing: CGFloat = 0
+
     var annotationSnapshot: [Annotation] {
         annotations
+    }
+
+    /// Everything on screen, including the stroke being drawn.
+    var visibleAnnotations: [Annotation] {
+        inProgress.map { annotations + [$0] } ?? annotations
     }
 
     /// Builds the typing-mode font for the given name and size, falling back to
@@ -33,6 +49,7 @@ final class AnnotationController {
 
     func reset() {
         annotations.removeAll()
+        cleared.removeAll()
         inProgress = nil
         textAnnotationIndex = nil
         insertionPoint = CGPoint(x: 120, y: 120)
@@ -120,15 +137,17 @@ final class AnnotationController {
     }
 
     func update(at point: CGPoint) {
-        guard let tool = inProgress?.tool else { return }
-
-        if tool == .pen || tool == .highlighter {
-            inProgress?.points.append(point)
-        } else if inProgress?.points.count == 1 {
-            inProgress?.points.append(point)
+        guard var annotation = inProgress else { return }
+        // Let go of the stored copy so appending doesn't duplicate every point.
+        inProgress = nil
+        if annotation.tool == .pen || annotation.tool == .highlighter {
+            StrokePath.append(point, to: &annotation.points, spacing: pointSpacing)
+        } else if annotation.points.count == 1 {
+            annotation.points.append(point)
         } else {
-            inProgress?.points[1] = point
+            annotation.points[1] = point
         }
+        inProgress = annotation
     }
 
     func end(at point: CGPoint) {
@@ -139,11 +158,15 @@ final class AnnotationController {
     }
 
     func undo() {
-        _ = annotations.popLast()
+        if annotations.popLast() == nil {
+            annotations = cleared
+            cleared.removeAll()
+        }
         textAnnotationIndex = nil
     }
 
     func clear() {
+        if !annotations.isEmpty { cleared = annotations }
         annotations.removeAll()
         inProgress = nil
         textAnnotationIndex = nil
@@ -162,7 +185,8 @@ final class AnnotationController {
 
     func deleteBackward() {
         guard let textAnnotationIndex, annotations.indices.contains(textAnnotationIndex), annotations[textAnnotationIndex].tool == .text else {
-            undo()
+            _ = annotations.popLast()
+            textAnnotationIndex = nil
             return
         }
 
@@ -176,15 +200,15 @@ final class AnnotationController {
 
     /// A highlight is the translucent highlighter tool or any shape drawn with
     /// the translucent Shift+color style. Text is never treated as a highlight.
-    private func isHighlight(_ annotation: Annotation) -> Bool {
+    nonisolated static func isHighlight(_ annotation: Annotation) -> Bool {
         guard annotation.tool != .text else { return false }
         return annotation.tool == .highlighter || annotation.style.alpha < 1
     }
 
     func render(in context: CGContext, bounds: CGRect) {
-        let all = annotations + Array(inProgress.map { [$0] } ?? [])
-        let highlights = all.filter(isHighlight)
-        let solids = all.filter { !isHighlight($0) }
+        let all = visibleAnnotations
+        let highlights = all.filter(Self.isHighlight)
+        let solids = all.filter { !Self.isHighlight($0) }
 
         // Composite every highlight into a single transparency layer drawn at
         // full opacity, then blend the whole layer once at the highlight alpha.
@@ -208,92 +232,71 @@ final class AnnotationController {
     }
 
     private func render(_ annotation: Annotation, in context: CGContext, forceOpaque: Bool = false) {
-        guard let first = annotation.points.first else { return }
-
-        let highlight = isHighlight(annotation)
+        if annotation.tool == .text {
+            Self.drawText(annotation)
+            return
+        }
         // Inside the highlight transparency layer everything is drawn opaque so
         // overlaps don't accumulate; the layer applies the highlight alpha once.
-        let drawAlpha: CGFloat = forceOpaque ? 1 : (highlight ? AnnotationStyle.highlightAlpha : annotation.style.alpha)
-        let color = annotation.style.color.nsColor.withAlphaComponent(drawAlpha)
+        let alpha: CGFloat = forceOpaque ? 1 : annotation.style.alpha
+        let color = annotation.style.color.nsColor.withAlphaComponent(alpha)
         context.setStrokeColor(color.cgColor)
         context.setFillColor(color.cgColor)
-        context.setLineWidth(annotation.style.rootWidth)
         context.setLineCap(.round)
         context.setLineJoin(.round)
+        for shape in Self.shapes(for: annotation) {
+            context.addPath(shape.path)
+            if let width = shape.lineWidth {
+                context.setLineWidth(width)
+                context.strokePath()
+            } else {
+                context.fillPath()
+            }
+        }
+    }
 
+    /// The outlines that make up an annotation (none for text), in content
+    /// coordinates. Shared by the on-screen layers and by snapshots.
+    static func shapes(for annotation: Annotation) -> [AnnotationShape] {
+        guard let first = annotation.points.first, let last = annotation.points.last else { return [] }
+        let width = annotation.style.rootWidth
+        let highlight = isHighlight(annotation)
+        let box = CGRect(x: first.x, y: first.y, width: last.x - first.x, height: last.y - first.y).standardized
         switch annotation.tool {
         case .pen, .highlighter:
-            let path = CGMutablePath()
-            path.move(to: first)
-            for point in annotation.points.dropFirst() {
-                path.addLine(to: point)
-            }
-            context.addPath(path)
-            context.strokePath()
+            if annotation.points.allSatisfy({ $0 == first }) { return [dot(at: first, width: width)] }
+            return [AnnotationShape(path: StrokePath.path(through: annotation.points), lineWidth: width)]
         case .line, .arrow:
-            guard let last = annotation.points.last else { return }
+            if first == last { return [dot(at: first, width: width)] }
             // Only draw the arrowhead once the shaft is long enough to make the
             // direction unambiguous; until then show a plain line without a tip.
-            let shaftLength = hypot(last.x - first.x, last.y - first.y)
-            let headLength = annotation.style.rootWidth * 3.5
-            if annotation.tool == .arrow && annotation.points.count >= 2 && shaftLength >= headLength {
+            if annotation.tool == .arrow, StrokePath.distance(first, last) >= width * 3.5 {
                 // TeachLens anchors the arrowhead at the start point (where the
                 // drag began) and trails the shaft out to the current cursor.
-                drawArrow(tail: last, tip: first, width: annotation.style.rootWidth, color: color, in: context)
-            } else {
-                context.move(to: first)
-                context.addLine(to: last)
-                context.strokePath()
+                return arrow(tail: last, tip: first, width: width)
             }
+            return [AnnotationShape(path: StrokePath.path(through: [first, last]), lineWidth: width)]
         case .rectangle:
-            guard let last = annotation.points.last else { return }
-            let rect = CGRect(origin: first, size: CGSize(width: last.x - first.x, height: last.y - first.y)).standardized
             // In highlight mode shapes are filled so they read as a highlight
             // swatch; otherwise they're outlined.
-            if highlight {
-                context.fill(rect)
-            } else {
-                context.stroke(rect)
-            }
+            return [AnnotationShape(path: CGPath(rect: box, transform: nil), lineWidth: highlight ? nil : width)]
         case .ellipse:
-            guard let last = annotation.points.last else { return }
-            let rect = CGRect(origin: first, size: CGSize(width: last.x - first.x, height: last.y - first.y)).standardized
-            if highlight {
-                context.fillEllipse(in: rect)
-            } else {
-                context.strokeEllipse(in: rect)
-            }
+            return [AnnotationShape(path: CGPath(ellipseIn: box, transform: nil), lineWidth: highlight ? nil : width)]
         case .text:
-            drawText(annotation)
+            return []
         }
     }
 
-    private func drawText(_ annotation: Annotation) {
-        guard let point = annotation.points.first else { return }
-
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.alignment = annotation.rightAligned ? .right : .left
-        let attributes: [NSAttributedString.Key: Any] = [
-            .font: Self.typingFont(named: annotation.fontName, size: annotation.fontSize),
-            .foregroundColor: annotation.style.color.nsColor.withAlphaComponent(annotation.style.alpha),
-            .paragraphStyle: paragraph
-        ]
-        let string = NSString(string: annotation.text)
-        if annotation.rightAligned {
-            // Anchor the right edge of the text at the insertion point so the
-            // text grows to the left as TeachLens's right-justified mode does.
-            let size = string.size(withAttributes: attributes)
-            let rect = CGRect(x: point.x - size.width, y: point.y, width: size.width, height: size.height)
-            string.draw(in: rect, withAttributes: attributes)
-        } else {
-            string.draw(at: point, withAttributes: attributes)
-        }
+    /// A click without a drag leaves a round dot.
+    private static func dot(at point: CGPoint, width: CGFloat) -> AnnotationShape {
+        let rect = CGRect(x: point.x - width / 2, y: point.y - width / 2, width: width, height: width)
+        return AnnotationShape(path: CGPath(ellipseIn: rect, transform: nil), lineWidth: nil)
     }
 
-    private func drawArrow(tail: CGPoint, tip: CGPoint, width: CGFloat, color: NSColor, in context: CGContext) {
+    private static func arrow(tail: CGPoint, tip: CGPoint, width: CGFloat) -> [AnnotationShape] {
         let dx = tip.x - tail.x
         let dy = tip.y - tail.y
-        let length = hypot(dx, dy)
+        let length = StrokePath.distance(tail, tip)
         let ux: CGFloat = length > 0 ? dx / length : 1
         let uy: CGFloat = length > 0 ? dy / length : 0
 
@@ -311,19 +314,44 @@ final class AnnotationController {
         // Indented base center for a concave (nicer) arrowhead.
         let mid = CGPoint(x: tip.x - ux * headLength / 2, y: tip.y - uy * headLength / 2)
 
-        // Shaft runs from the tail to the indented base of the head.
-        context.move(to: tail)
-        context.addLine(to: mid)
-        context.strokePath()
-
         // Filled arrowhead: tip -> left wing -> indented mid -> right wing.
-        context.setFillColor(color.cgColor)
-        context.beginPath()
-        context.move(to: tip)
-        context.addLine(to: left)
-        context.addLine(to: mid)
-        context.addLine(to: right)
-        context.closePath()
-        context.fillPath()
+        let head = CGMutablePath()
+        head.addLines(between: [tip, left, mid, right])
+        head.closeSubpath()
+        // Shaft runs from the tail to the indented base of the head.
+        return [AnnotationShape(path: StrokePath.path(through: [tail, mid]), lineWidth: width),
+                AnnotationShape(path: head, lineWidth: nil)]
+    }
+
+    private static func textAttributes(_ annotation: Annotation) -> [NSAttributedString.Key: Any] {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = annotation.rightAligned ? .right : .left
+        return [
+            .font: typingFont(named: annotation.fontName, size: annotation.fontSize),
+            .foregroundColor: annotation.style.color.nsColor.withAlphaComponent(annotation.style.alpha),
+            .paragraphStyle: paragraph
+        ]
+    }
+
+    /// Where a text annotation is drawn. Right-aligned text ends at the
+    /// insertion point and grows to the left, as TeachLens's right-justified
+    /// mode does.
+    static func textFrame(_ annotation: Annotation) -> CGRect {
+        let point = annotation.points.first ?? .zero
+        let size = NSString(string: annotation.text).size(withAttributes: textAttributes(annotation))
+        return CGRect(x: annotation.rightAligned ? point.x - size.width : point.x, y: point.y,
+                      width: size.width, height: size.height)
+    }
+
+    /// Draws into the current NSGraphicsContext, which must be flipped.
+    static func drawText(_ annotation: Annotation) {
+        guard let point = annotation.points.first else { return }
+        let attributes = textAttributes(annotation)
+        let string = NSString(string: annotation.text)
+        if annotation.rightAligned {
+            string.draw(in: textFrame(annotation), withAttributes: attributes)
+        } else {
+            string.draw(at: point, withAttributes: attributes)
+        }
     }
 }

@@ -120,6 +120,15 @@ struct AppSettings: Equatable {
     /// TeachLens's g_ZoomLevels slider values.
     static let zoomLevels: [CGFloat] = [1.25, 1.5, 1.75, 2.0, 3.0, 4.0]
 
+    /// Whiteboard (Control+Shift+W), class countdown (Control+Shift+T) and
+    /// "hide everything students can see" (Control+Option+Command+H).
+    var whiteboardHotKeyCode: Int = 13
+    var whiteboardHotKeyModifiers: UInt = (1 << 18) | (1 << 17)
+    var countdownHotKeyCode: Int = 17
+    var countdownHotKeyModifiers: UInt = (1 << 18) | (1 << 17)
+    var hideOverlaysHotKeyCode: Int = 4
+    var hideOverlaysHotKeyModifiers: UInt = (1 << 18) | (1 << 19) | (1 << 20)
+
     static let defaults = AppSettings(
         defaultZoomFactor: 2,
         maximumZoomFactor: 32,
@@ -236,6 +245,12 @@ final class UserDefaultsSettingsStore: SettingsStore {
         static let demoMirrorHotKeyCode = "demoMirrorHotKeyCode"
         static let demoMirrorHotKeyModifiers = "demoMirrorHotKeyModifiers"
         static let demoMirrorTrackWindowRegion = "demoMirrorTrackWindowRegion"
+        static let whiteboardHotKeyCode = "whiteboardHotKeyCode"
+        static let whiteboardHotKeyModifiers = "whiteboardHotKeyModifiers"
+        static let countdownHotKeyCode = "countdownHotKeyCode"
+        static let countdownHotKeyModifiers = "countdownHotKeyModifiers"
+        static let hideOverlaysHotKeyCode = "hideOverlaysHotKeyCode"
+        static let hideOverlaysHotKeyModifiers = "hideOverlaysHotKeyModifiers"
         static let breakHotKeyCode = "breakHotKeyCode"
         static let breakHotKeyModifiers = "breakHotKeyModifiers"
         static let breakDurationMinutes = "breakDurationMinutes"
@@ -428,6 +443,21 @@ final class UserDefaultsSettingsStore: SettingsStore {
             settings.demoMirrorTrackWindowRegion = defaults.bool(forKey: Key.demoMirrorTrackWindowRegion)
         }
 
+        if defaults.object(forKey: Key.whiteboardHotKeyCode) != nil {
+            settings.whiteboardHotKeyCode = defaults.integer(forKey: Key.whiteboardHotKeyCode)
+            settings.whiteboardHotKeyModifiers = UInt(bitPattern: defaults.integer(forKey: Key.whiteboardHotKeyModifiers))
+        }
+
+        if defaults.object(forKey: Key.countdownHotKeyCode) != nil {
+            settings.countdownHotKeyCode = defaults.integer(forKey: Key.countdownHotKeyCode)
+            settings.countdownHotKeyModifiers = UInt(bitPattern: defaults.integer(forKey: Key.countdownHotKeyModifiers))
+        }
+
+        if defaults.object(forKey: Key.hideOverlaysHotKeyCode) != nil {
+            settings.hideOverlaysHotKeyCode = defaults.integer(forKey: Key.hideOverlaysHotKeyCode)
+            settings.hideOverlaysHotKeyModifiers = UInt(bitPattern: defaults.integer(forKey: Key.hideOverlaysHotKeyModifiers))
+        }
+
         if defaults.object(forKey: Key.breakHotKeyCode) != nil {
             settings.breakHotKeyCode = defaults.integer(forKey: Key.breakHotKeyCode)
         }
@@ -567,6 +597,12 @@ final class UserDefaultsSettingsStore: SettingsStore {
         defaults.set(settings.demoMirrorHotKeyCode, forKey: Key.demoMirrorHotKeyCode)
         defaults.set(Int(bitPattern: settings.demoMirrorHotKeyModifiers), forKey: Key.demoMirrorHotKeyModifiers)
         defaults.set(settings.demoMirrorTrackWindowRegion, forKey: Key.demoMirrorTrackWindowRegion)
+        defaults.set(settings.whiteboardHotKeyCode, forKey: Key.whiteboardHotKeyCode)
+        defaults.set(Int(bitPattern: settings.whiteboardHotKeyModifiers), forKey: Key.whiteboardHotKeyModifiers)
+        defaults.set(settings.countdownHotKeyCode, forKey: Key.countdownHotKeyCode)
+        defaults.set(Int(bitPattern: settings.countdownHotKeyModifiers), forKey: Key.countdownHotKeyModifiers)
+        defaults.set(settings.hideOverlaysHotKeyCode, forKey: Key.hideOverlaysHotKeyCode)
+        defaults.set(Int(bitPattern: settings.hideOverlaysHotKeyModifiers), forKey: Key.hideOverlaysHotKeyModifiers)
         defaults.set(settings.breakHotKeyCode, forKey: Key.breakHotKeyCode)
         defaults.set(Int(bitPattern: settings.breakHotKeyModifiers), forKey: Key.breakHotKeyModifiers)
         defaults.set(settings.breakDurationMinutes, forKey: Key.breakDurationMinutes)

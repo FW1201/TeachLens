@@ -1,12 +1,12 @@
-import CoreImage
 import CoreMedia
+import CoreVideo
 @preconcurrency import ScreenCaptureKit
 
-/// A CGImage that is safe to hand across concurrency domains. CGImage is an
-/// immutable, thread-safe Core Foundation type, but it is not formally Sendable,
-/// so this box carries it from the capture queue to the main actor.
-struct SendableCGImage: @unchecked Sendable {
-    let image: CGImage
+/// One captured frame, still in graphics memory. The capture stream never
+/// writes to a buffer again while someone holds it, so it is safe to hand from
+/// the capture queue to the main actor.
+struct LiveFrame: @unchecked Sendable {
+    let pixelBuffer: CVPixelBuffer
 }
 
 /// Streams a live, continuously updating image of a display via ScreenCaptureKit.
@@ -18,44 +18,48 @@ struct SendableCGImage: @unchecked Sendable {
 /// back into itself.
 final class LiveCaptureSession: NSObject, SCStreamOutput, @unchecked Sendable {
     private var stream: SCStream?
-    private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
     private let sampleQueue = DispatchQueue(label: "com.teachlens.livecapture")
-    private let frameHandler: @MainActor (CGImage) -> Void
+    private let frameHandler: @MainActor (LiveFrame) -> Void
 
     /// - Parameter frameHandler: invoked on the main actor with each new frame.
-    init(frameHandler: @escaping @MainActor (CGImage) -> Void) {
+    init(frameHandler: @escaping @MainActor (LiveFrame) -> Void) {
         self.frameHandler = frameHandler
         super.init()
     }
 
     @MainActor
-    func start(display: DisplayDescriptor, excludingWindowNumbers: [Int] = []) async throws {
-        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-        guard let captureDisplay = content.displays.first(where: { $0.displayID == display.id }) else {
+    func start(display: DisplayDescriptor, overlayWindowNumber: Int) async throws {
+        // The overlay must be left out, or it would be magnified into itself
+        // without end. It was put on screen a moment ago, so wait until
+        // ScreenCaptureKit knows about it.
+        var content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        for _ in 0..<20 where !Self.lists(overlayWindowNumber, content) {
+            try await Task.sleep(nanoseconds: 50_000_000)
+            content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        }
+        guard Self.lists(overlayWindowNumber, content),
+              let captureDisplay = content.displays.first(where: { $0.displayID == display.id }) else {
             throw ScreenCaptureError.displayNotFound
         }
-
-        // Exclude only TeachLens's source-capture windows by ID: the live overlay
-        // to prevent feedback, plus the webcam PiP when recording so it stays a
-        // fixed overlay instead of becoming part of the magnified source.
-        let excludedWindowIDs = Set(excludingWindowNumbers.map { CGWindowID($0) })
-        let ownWindows = content.windows.filter { window in
-            excludedWindowIDs.contains(window.windowID)
-        }
-        let filter = SCContentFilter(display: captureDisplay, excludingWindows: ownWindows)
+        let filter = CaptureFilter.withoutOverlays(content, display: captureDisplay)
 
         let configuration = SCStreamConfiguration()
         configuration.width = Int(display.frame.width * display.scaleFactor)
         configuration.height = Int(display.frame.height * display.scaleFactor)
         configuration.showsCursor = false
         configuration.pixelFormat = kCVPixelFormatType_32BGRA
-        configuration.queueDepth = 3
+        // The overlay holds on to the frame it shows, so leave some to capture into.
+        configuration.queueDepth = 5
         configuration.minimumFrameInterval = CMTime(value: 1, timescale: 60)
 
         let stream = SCStream(filter: filter, configuration: configuration, delegate: nil)
         try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: sampleQueue)
         try await stream.startCapture()
         self.stream = stream
+    }
+
+    private static func lists(_ windowNumber: Int, _ content: SCShareableContent) -> Bool {
+        content.windows.contains { Int($0.windowID) == windowNumber }
     }
 
     func stop() async {
@@ -71,13 +75,10 @@ final class LiveCaptureSession: NSObject, SCStreamOutput, @unchecked Sendable {
               sampleBuffer.isValid,
               let pixelBuffer = sampleBuffer.imageBuffer else { return }
 
-        let ciImage = CIImage(cvPixelBuffer: pixelBuffer)
-        guard let cgImage = ciContext.createCGImage(ciImage, from: ciImage.extent) else { return }
-
-        let boxed = SendableCGImage(image: cgImage)
+        let frame = LiveFrame(pixelBuffer: pixelBuffer)
         let handler = frameHandler
         Task { @MainActor in
-            handler(boxed.image)
+            handler(frame)
         }
     }
 }

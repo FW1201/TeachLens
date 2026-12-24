@@ -93,6 +93,7 @@ final class VideoClipEditorController: NSObject, NSWindowDelegate, VideoTimeline
     private var volumeSlider: NSSlider!
     private var transitionPopup: NSPopUpButton!
     private var deleteButton: NSButton!
+    private weak var saveButton: NSButton?
 
     /// The segments making up the composition (in order). The first starts as
     /// the original recording; more are appended or split by delete edits.
@@ -240,6 +241,7 @@ final class VideoClipEditorController: NSObject, NSWindowDelegate, VideoTimeline
         cancel.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: nil)
         cancel.imagePosition = .imageLeading
         let save = NSButton(title: L10n.t("Save…", "儲存…"), target: self, action: #selector(save))
+        saveButton = save
         save.bezelStyle = .rounded
         save.image = NSImage(systemSymbolName: "square.and.arrow.down", accessibilityDescription: nil)
         save.imagePosition = .imageLeading
@@ -636,10 +638,38 @@ final class VideoClipEditorController: NSObject, NSWindowDelegate, VideoTimeline
             onSave?(originalURL)
             return
         }
+        setExporting(true)
         export { [weak self] url in
-            self?.closeWindow()
-            if let url { self?.onSave?(url) } else { self?.onCancel?() }
+            guard let self else { return }
+            self.setExporting(false)
+            guard let url else {
+                self.reportFailedExport()
+                return
+            }
+            // Closed while exporting: the recording was dealt with already.
+            guard let onSave = self.onSave else {
+                try? FileManager.default.removeItem(at: url)
+                return
+            }
+            self.closeWindow()
+            onSave(url)
         }
+    }
+
+    private func setExporting(_ exporting: Bool) {
+        saveButton?.isEnabled = !exporting
+        saveButton?.title = exporting ? L10n.t("Exporting…", "匯出中…") : L10n.t("Save…", "儲存…")
+    }
+
+    /// The editor stays open, so nothing is lost and the teacher can try again.
+    private func reportFailedExport() {
+        guard let window else { return }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = L10n.t("The edited video couldn’t be made", "剪輯後的影片匯出失敗")
+        alert.informativeText = L10n.t("Your recording is still here. Try again, or undo the edits to save the original.",
+                                       "原本的錄影還在。可以再試一次，或復原剪輯後直接儲存。")
+        alert.beginSheetModal(for: window)
     }
 
     private func canSaveOriginalWithoutExport() -> Bool {

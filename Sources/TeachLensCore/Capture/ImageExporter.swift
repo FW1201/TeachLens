@@ -5,14 +5,28 @@ import UniformTypeIdentifiers
 /// or saving it to a PNG file, mirroring TeachLens's Ctrl+C / Ctrl+S behaviour.
 @MainActor
 enum ImageExporter {
+    /// The image with its size in points, so a Retina capture pastes at the
+    /// size it had on screen instead of twice as large.
+    private static func bitmap(_ image: CGImage, scale: CGFloat) -> NSBitmapImageRep {
+        let rep = NSBitmapImageRep(cgImage: image)
+        let scale = max(1, scale)
+        rep.size = NSSize(width: CGFloat(image.width) / scale, height: CGFloat(image.height) / scale)
+        return rep
+    }
+
+    static func pngData(_ image: CGImage, scale: CGFloat) -> Data? {
+        bitmap(image, scale: scale).representation(using: .png, properties: [:])
+    }
+
     /// Copies the image to the general pasteboard as PNG and TIFF so it can be
-    /// pasted into the widest range of apps.
+    /// pasted into the widest range of apps. `scale` is pixels per point.
     static func copyToPasteboard(
         _ image: CGImage,
+        scale: CGFloat = 1,
         transcript: String = "",
         pasteboard: NSPasteboard = .general
     ) {
-        guard let item = makePasteboardItem(image: image, transcript: transcript) else { return }
+        guard let item = makePasteboardItem(image: image, scale: scale, transcript: transcript) else { return }
         pasteboard.clearContents()
         pasteboard.writeObjects([item])
     }
@@ -20,8 +34,8 @@ enum ImageExporter {
     /// Builds one pasteboard item with image fallbacks. When the transcript is
     /// non-empty, the same item also carries rich RTFD/HTML representations
     /// containing both the image and text plus a plain-text fallback.
-    static func makePasteboardItem(image: CGImage, transcript: String) -> NSPasteboardItem? {
-        let rep = NSBitmapImageRep(cgImage: image)
+    static func makePasteboardItem(image: CGImage, scale: CGFloat = 1, transcript: String) -> NSPasteboardItem? {
+        let rep = bitmap(image, scale: scale)
         guard let png = rep.representation(using: .png, properties: [:]) else { return nil }
 
         let item = NSPasteboardItem()
@@ -47,7 +61,7 @@ enum ImageExporter {
 
         let escapedTranscript = escapeHTML(transcript).replacingOccurrences(of: "\n", with: "<br>")
         let html = """
-        <div><img alt="Snip" src="data:image/png;base64,\(png.base64EncodedString())"><p>\(escapedTranscript)</p></div>
+        <div><img alt="Snip" width="\(Int(rep.size.width))" src="data:image/png;base64,\(png.base64EncodedString())"><p>\(escapedTranscript)</p></div>
         """
         item.setString(html, forType: .html)
         item.setString(transcript, forType: .string)
@@ -63,79 +77,50 @@ enum ImageExporter {
             .replacingOccurrences(of: "'", with: "&#39;")
     }
 
-    /// Saves the image according to the user's snip preferences: optionally
-    /// copies it to the clipboard as well, then either writes it directly to the
-    /// configured directory or presents a Save dialog. `onWillShowSaveDialog` is
-    /// invoked only when the Save dialog is about to appear, so callers can
-    /// prepare their UI (e.g. lower an overlay window).
-    static func saveImage(
-        _ image: CGImage,
-        settings: AppSettings,
-        userSelectedResourceAccess: UserSelectedResourceAccess,
-        onWillShowSaveDialog: (() -> Void)? = nil
-    ) {
-        if settings.copySnipToClipboardOnSave {
-            copyToPasteboard(image)
-        }
-        if settings.saveSnipToDirectory {
-            if writeToDirectory(
-                image,
-                directoryPath: settings.snipSaveDirectory,
-                userSelectedResourceAccess: userSelectedResourceAccess
-            ) {
-                return
-            }
-        }
-        onWillShowSaveDialog?()
-        presentSavePanel(for: image)
-    }
-
     /// Presents a Save dialog defaulting to a timestamped PNG name and writes
-    /// the image as PNG.
-    static func presentSavePanel(for image: CGImage) {
+    /// the image as PNG. Returns where it went, or nil.
+    static func presentSavePanel(for image: CGImage, scale: CGFloat) -> URL? {
         let panel = NSSavePanel()
-        panel.nameFieldStringValue = suggestedFilename()
+        panel.nameFieldStringValue = "\(suggestedName()).png"
         panel.allowedContentTypes = [.png]
         panel.canCreateDirectories = true
         NSApp.activate(ignoringOtherApps: true)
 
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        let rep = NSBitmapImageRep(cgImage: image)
-        guard let png = rep.representation(using: .png, properties: [:]) else { return }
+        guard panel.runModal() == .OK, let url = panel.url else { return nil }
         do {
+            guard let png = pngData(image, scale: scale) else { throw CocoaError(.fileWriteUnknown) }
             try png.write(to: url)
+            return url
         } catch {
-            let alert = NSAlert(error: error)
-            alert.runModal()
+            NSAlert(error: error).runModal()
+            return nil
         }
     }
 
     /// Writes the image as a timestamped PNG into `directoryPath` (or the user's
     /// Documents folder when it is empty), creating the directory if needed.
-    @discardableResult
     static func writeToDirectory(
         _ image: CGImage,
+        scale: CGFloat,
         directoryPath: String,
         userSelectedResourceAccess: UserSelectedResourceAccess
-    ) -> Bool {
+    ) -> URL? {
         do {
-            try userSelectedResourceAccess.withAccess(
+            return try userSelectedResourceAccess.withAccess(
                 to: .snipDirectory,
                 legacyPath: resolvedSaveDirectory(directoryPath).path
-            ) { directoryURL in
-                let fileManager = FileManager.default
-                try fileManager.createDirectory(at: directoryURL, withIntermediateDirectories: true)
-
-                let url = directoryURL.appendingPathComponent(suggestedFilename())
-                let rep = NSBitmapImageRep(cgImage: image)
-                guard let png = rep.representation(using: .png, properties: [:]) else { throw CocoaError(.fileWriteUnknown) }
+            ) { directoryURL -> URL in
+                try FileManager.default.createDirectory(at: directoryURL, withIntermediateDirectories: true)
+                // Two shots within a second get different names.
+                let url = RecordingVault.freeURL(in: directoryURL, name: suggestedName(), extension: "png")
+                guard let png = pngData(image, scale: scale) else { throw CocoaError(.fileWriteUnknown) }
                 try png.write(to: url)
+                return url
             }
-            return true
         } catch {
             NSApp.activate(ignoringOtherApps: true)
             NSAlert(error: error).runModal()
-            return false
+            return nil
         }
     }
 
@@ -156,11 +141,11 @@ enum ImageExporter {
             ?? URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
     }
 
-    /// "TeachLens YYYY-MM-DD HHMMSS.png", matching TeachLens's unique-name scheme.
-    static func suggestedFilename() -> String {
+    /// "TeachLens YYYY-MM-DD HHMMSS", used for pictures and recordings.
+    static func suggestedName() -> String {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyy-MM-dd HHmmss"
-        return "TeachLens \(formatter.string(from: Date())).png"
+        return "TeachLens \(formatter.string(from: Date()))"
     }
 }

@@ -294,7 +294,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTableViewDat
         case "Check": return hostTeachingPane { CheckAndTestPane(controllers: $0) }
         case "Captions": return hostTeachingPane { CaptionSettingsPane(controller: $0.captions) }
         case "Modes": return hostTeachingPane { CourseModeSettingsPane(controller: $0.courseModes) }
-        case "Whiteboard": return hostTeachingPane { WhiteboardSettingsPane(controller: $0.whiteboard) }
+        case "Whiteboard": return hostTeachingPane { WhiteboardSettingsPane(controller: $0.whiteboard, model: self.toolModel) }
         case "Zoom": return hostToolPane(ZoomToolPane(model: toolModel))
         case "Live Zoom": return hostToolPane(LiveZoomToolPane(model: toolModel))
         case "Draw": return hostToolPane(DrawToolPane(model: toolModel))

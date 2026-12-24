@@ -55,6 +55,38 @@ enum KeyCodeMap {
         return map
     }()
 
+    /// The virtual key codes behind a name (both ⌥ keys share one).
+    static let codes: [String: [Int]] = Dictionary(grouping: table.keys) { table[$0] ?? "" }
+
+    private static let modifierMasks: [(mask: UInt64, left: String, right: String)] = [
+        (CGEventFlags.maskControl.rawValue, KeyName.controlLeft, KeyName.controlRight),
+        (CGEventFlags.maskAlternate.rawValue, KeyName.alt, KeyName.alt),
+        (CGEventFlags.maskShift.rawValue, KeyName.shiftLeft, KeyName.shiftRight),
+        (CGEventFlags.maskCommand.rawValue, KeyName.metaLeft, KeyName.metaRight),
+    ]
+
+    /// The modifiers an event's flags say were down, as left-hand names. fn is
+    /// left out: macOS also sets it for arrow and function keys.
+    static func modifiers(in flags: UInt64) -> Set<String> {
+        Set(modifierMasks.filter { flags & $0.mask != 0 }.map { $0.left })
+    }
+
+    /// Whether macOS says the key is down right now. `mouseButtons` is
+    /// NSEvent.pressedMouseButtons.
+    static func isHeld(_ name: String, mouseButtons: Int) -> Bool {
+        switch name {
+        case KeyName.drag: return mouseButtons != 0
+        case KeyName.mouseLeft: return mouseButtons & 1 != 0
+        case KeyName.mouseRight: return mouseButtons & 2 != 0
+        case KeyName.mouseMiddle, KeyName.mouseBack, KeyName.mouseForward: return mouseButtons >> 2 != 0
+        default: break
+        }
+        let flags = CGEventSource.flagsState(.combinedSessionState).rawValue
+        if modifierMasks.contains(where: { ($0.left == name || $0.right == name) && flags & $0.mask != 0 }) { return true }
+        if name == KeyName.function, flags & CGEventFlags.maskSecondaryFn.rawValue != 0 { return true }
+        return (codes[name] ?? []).contains { CGEventSource.keyState(.combinedSessionState, key: CGKeyCode($0)) }
+    }
+
     // Device-dependent modifier bits (IOKit NX_DEVICE*KEYMASK). They tell left
     // and right modifiers apart, which the generic CGEventFlags cannot.
     private static let deviceLeftControl: UInt64 = 0x0000_0001

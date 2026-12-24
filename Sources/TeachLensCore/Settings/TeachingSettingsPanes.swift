@@ -145,11 +145,12 @@ struct CourseModeSettingsPane: View {
 /// Settings ▸ 白板 / Whiteboard.
 struct WhiteboardSettingsPane: View {
     let controller: WhiteboardController
+    let model: ToolSettingsModel
 
     var body: some View {
         Form {
             Section {
-                LabeledContent(L10n.t("Shortcut", "快捷鍵"), value: "⌃⇧W")
+                HotKeyRow(model: model, title: L10n.t("Shortcut", "快捷鍵"), hotKey: .whiteboard)
                 LabeledContent(L10n.t("Pages", "頁數"), value: "\(controller.pageCount)")
                 Button { controller.show() } label: { Label(L10n.t("Open whiteboard", "打開白板"), systemImage: "rectangle.and.pencil.and.ellipsis") }
             }
@@ -164,8 +165,8 @@ struct WhiteboardSettingsPane: View {
                     }
                     .buttonStyle(.link)
                 }
-                Text(L10n.t("Keys in the whiteboard: P pen · H highlighter · E eraser · ← → pages · ⌘Z undo.",
-                            "白板中的按鍵：P 畫筆 · H 螢光筆 · E 橡皮擦 · ← → 換頁 · ⌘Z 復原。"))
+                Text(L10n.t("Keys in the whiteboard: P pen · H highlighter · E eraser · ← → pages · ⌘Z undo · ⌘V paste a picture or text.",
+                            "白板中的按鍵：P 畫筆 · H 螢光筆 · E 橡皮擦 · ← → 換頁 · ⌘Z 復原 · ⌘V 貼上圖片或文字。"))
                     .font(.caption).foregroundStyle(.secondary)
             }
         }

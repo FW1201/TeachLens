@@ -56,6 +56,35 @@ final class CrosshairCursorLease {
     }
 }
 
+/// Finds the windows a click can pick, for screenshots of a whole window.
+enum WindowPicker {
+    /// Smaller than this is a palette or a helper, not a window to capture.
+    static let minimumSide: CGFloat = 60
+
+    /// Ordinary windows on `display`, front to back, in its top-left points.
+    @MainActor
+    static func windows(on display: DisplayDescriptor) -> [CGRect] {
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        let bounds = CGDisplayBounds(display.id)
+        return rects(from: list, displayOrigin: bounds.origin, displaySize: display.frame.size)
+    }
+
+    static func rects(from list: [[String: Any]], displayOrigin: CGPoint, displaySize: CGSize) -> [CGRect] {
+        list.compactMap { info in
+            // Layer 0 holds the apps' own windows; menus, the Dock and floating
+            // panels are above it.
+            guard (info[kCGWindowLayer as String] as? Int) == 0,
+                  (info[kCGWindowAlpha as String] as? Double ?? 1) > 0,
+                  let raw = info[kCGWindowBounds as String] as? [String: Any],
+                  let frame = CGRect(dictionaryRepresentation: raw as CFDictionary) else { return nil }
+            let visible = frame.offsetBy(dx: -displayOrigin.x, dy: -displayOrigin.y)
+                .intersection(CGRect(origin: .zero, size: displaySize))
+            guard !visible.isNull, visible.width >= minimumSide, visible.height >= minimumSide else { return nil }
+            return visible
+        }
+    }
+}
+
 /// A full-screen region selector used by the snip feature. It freezes a capture
 /// of the display, dims it, and lets the user drag out a rectangle. On mouse-up
 /// it reports the selected rectangle (in top-left view points); Escape cancels.
@@ -74,6 +103,15 @@ final class SnipSelectionView: NSView {
     var dictationBadge: SnipDictationBadge? {
         didSet { needsDisplay = true }
     }
+
+    /// The quicker ways to choose, for screenshots: click a window, Return for
+    /// the whole screen, R for the region used last. Off for other selectors.
+    struct Shortcuts {
+        var windows: [CGRect] = []
+        var lastRegion: CGRect?
+    }
+    var shortcuts: Shortcuts? { didSet { needsDisplay = true } }
+    private var hoveredWindow: CGRect?
 
     private var anchorPoint: CGPoint?
     private var selectionRect: CGRect = .zero
@@ -105,7 +143,7 @@ final class SnipSelectionView: NSView {
         }
         addTrackingArea(NSTrackingArea(
             rect: bounds,
-            options: [.activeAlways, .cursorUpdate, .mouseEnteredAndExited, .inVisibleRect],
+            options: [.activeAlways, .cursorUpdate, .mouseEnteredAndExited, .mouseMoved, .inVisibleRect],
             owner: self,
             userInfo: nil
         ))
@@ -133,7 +171,10 @@ final class SnipSelectionView: NSView {
         context.setFillColor(NSColor(white: 0, alpha: 0.45).cgColor)
         context.fill(bounds)
 
-        guard selectionRect.width > 0, selectionRect.height > 0 else { return }
+        guard selectionRect.width > 0, selectionRect.height > 0 else {
+            if let shortcuts { drawShortcuts(shortcuts, in: context) }
+            return
+        }
         context.saveGState()
         context.clip(to: selectionRect)
         drawImage(in: context)
@@ -146,6 +187,49 @@ final class SnipSelectionView: NSView {
         if let dictationBadge {
             SnipDictationBadgeLayout.draw(dictationBadge, selection: selectionRect, in: bounds)
         }
+    }
+
+    /// Before a drag: the window a click would take, and what the keys do.
+    private func drawShortcuts(_ shortcuts: Shortcuts, in context: CGContext) {
+        if let hoveredWindow {
+            context.saveGState()
+            context.clip(to: hoveredWindow)
+            drawImage(in: context)
+            context.restoreGState()
+            context.setStrokeColor(NSColor.controlAccentColor.cgColor)
+            context.setLineWidth(3)
+            context.stroke(hoveredWindow.insetBy(dx: 1.5, dy: 1.5))
+        }
+        var hint = L10n.t("Drag a region · Click a window · Return: full screen", "拖曳框選 ・ 點一下選視窗 ・ Return 全螢幕")
+        if shortcuts.lastRegion != nil { hint += L10n.t(" · R: last region", " ・ R 上次的範圍") }
+        hint += L10n.t(" · Esc: cancel", " ・ Esc 取消")
+        let text = NSAttributedString(string: hint, attributes: [
+            .font: NSFont.systemFont(ofSize: 14, weight: .medium), .foregroundColor: NSColor.white,
+        ])
+        let size = text.size()
+        let pill = CGRect(x: bounds.midX - size.width / 2 - 18, y: bounds.maxY - 96, width: size.width + 36, height: size.height + 18)
+        context.setFillColor(NSColor(white: 0.08, alpha: 0.82).cgColor)
+        context.addPath(CGPath(roundedRect: pill, cornerWidth: pill.height / 2, cornerHeight: pill.height / 2, transform: nil))
+        context.fillPath()
+        text.draw(at: CGPoint(x: pill.minX + 18, y: pill.minY + 9))
+    }
+
+    /// Marks the window under the pointer before it first moves.
+    func highlightWindowUnderPointer() {
+        guard let window else { return }
+        updateHoveredWindow(at: convert(window.mouseLocationOutsideOfEventStream, from: nil))
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        updateHoveredWindow(at: convert(event.locationInWindow, from: nil))
+    }
+
+    private func updateHoveredWindow(at point: CGPoint) {
+        guard let shortcuts, anchorPoint == nil, !selectionLocked else { return }
+        let window = shortcuts.windows.first { $0.contains(point) }
+        guard window != hoveredWindow else { return }
+        hoveredWindow = window
+        needsDisplay = true
     }
 
     private func drawImage(in context: CGContext) {
@@ -182,13 +266,22 @@ final class SnipSelectionView: NSView {
         let rect = selectionRect
         anchorPoint = nil
         dictationKeyGate.endDrag()
-        // Ignore an accidental click/tiny drag.
-        onComplete?(rect.width >= 3 && rect.height >= 3 ? rect : nil)
+        if rect.width >= 3, rect.height >= 3 {
+            onComplete?(rect)
+        } else {
+            // A click takes the window under the pointer; elsewhere it cancels.
+            let point = convert(event.locationInWindow, from: nil)
+            onComplete?(shortcuts?.windows.first { $0.contains(point) })
+        }
     }
 
     override func keyDown(with event: NSEvent) {
         if event.keyCode == 53 { // Escape cancels.
             onComplete?(nil)
+        } else if shortcuts != nil, anchorPoint == nil, !selectionLocked, event.keyCode == 36 || event.keyCode == 76 {
+            onComplete?(bounds)
+        } else if let last = shortcuts?.lastRegion, anchorPoint == nil, !selectionLocked, event.keyCode == 15 {
+            onComplete?(last)
         } else if dictationKeyGate.shouldStart(
             keyCode: event.keyCode,
             isRepeat: event.isARepeat,
@@ -232,8 +325,9 @@ final class SnipController {
     private let displayManager: DisplayManager
     private let permissionService: PermissionService
     private let settingsStore: SettingsStore
-    private let userSelectedResourceAccess: UserSelectedResourceAccess
 
+    /// The region chosen last on each display, for the R key.
+    private var lastRegions: [CGDirectDisplayID: CGRect] = [:]
     private var window: NSWindow?
     private var capturedFrame: CapturedFrame?
     private var action: SnipAction = .copyImage
@@ -249,23 +343,19 @@ final class SnipController {
         captureService: ScreenCaptureService,
         displayManager: DisplayManager,
         permissionService: PermissionService,
-        settingsStore: SettingsStore,
-        userSelectedResourceAccess: UserSelectedResourceAccess
+        settingsStore: SettingsStore
     ) {
         self.captureService = captureService
         self.displayManager = displayManager
         self.permissionService = permissionService
         self.settingsStore = settingsStore
-        self.userSelectedResourceAccess = userSelectedResourceAccess
     }
 
     /// Begins a region selection. `action` chooses what to do with the selected
     /// region: copy the image, save it to a file, or OCR it to the clipboard.
-    /// When `frame` is supplied (e.g. a snapshot of the zoomed viewport) it is
-    /// selected directly; otherwise the active display is captured.
     /// `onFinished` is always called once, when the selection completes or is
     /// cancelled.
-    func begin(action: SnipAction, frame providedFrame: CapturedFrame? = nil, onFinished: @escaping () -> Void) {
+    func begin(action: SnipAction, onFinished: @escaping () -> Void) {
         self.action = action
         self.onFinished = onFinished
         dictationSession?.cancel()
@@ -274,11 +364,6 @@ final class SnipController {
         errorDismissTask?.cancel()
         errorDismissTask = nil
         dictationGeneration += 1
-
-        if let providedFrame {
-            show(frame: providedFrame)
-            return
-        }
 
         guard ScreenRecordingPrompt.ensureGranted(permissionService) else {
             finish()
@@ -292,16 +377,18 @@ final class SnipController {
 
         Task { @MainActor in
             do {
+                let windows = WindowPicker.windows(on: display)
                 let frame = try await captureService.captureDisplay(display)
-                self.show(frame: frame)
+                self.show(frame: frame, windows: windows)
             } catch {
-                NSSound.beep()
+                GlassToast.shared.show(symbol: "exclamationmark.triangle.fill",
+                                       title: L10n.t("The screen could not be captured.", "無法擷取這個螢幕。"), tint: .orange)
                 self.finish()
             }
         }
     }
 
-    private func show(frame: CapturedFrame) {
+    private func show(frame: CapturedFrame, windows: [CGRect]) {
         capturedFrame = frame
 
         let window = SnipWindow(
@@ -320,6 +407,7 @@ final class SnipController {
             frame: CGRect(origin: .zero, size: frame.display.frame.size),
             image: frame.image
         )
+        view.shortcuts = SnipSelectionView.Shortcuts(windows: windows, lastRegion: lastRegions[frame.display.id])
         if case .copyImage = action {
             view.dictationEnabled = settingsStore.load().snipDictationEnabled
         }
@@ -333,6 +421,7 @@ final class SnipController {
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         window.makeFirstResponder(view)
+        view.highlightWindowUnderPointer()
         let cursorLease = CrosshairCursorLease(window: window)
         cursorLease.activate()
         self.cursorLease = cursorLease
@@ -351,6 +440,7 @@ final class SnipController {
         }
 
         let scale = frame.display.scaleFactor
+        if rect.size != frame.display.frame.size { lastRegions[frame.display.id] = rect }
         let pixelRect = CGRect(
             x: rect.minX * scale,
             y: rect.minY * scale,
@@ -368,11 +458,7 @@ final class SnipController {
         switch action {
         case .saveImage:
             closeWindow()
-            ImageExporter.saveImage(
-                cropped,
-                settings: settingsStore.load(),
-                userSelectedResourceAccess: userSelectedResourceAccess
-            )
+            CaptureResults.shared.save(cropped, scale: scale)
         case .copyImage:
             if let dictationSession {
                 pendingDictationImage = cropped
@@ -383,10 +469,10 @@ final class SnipController {
                 return
             }
             closeWindow()
-            ImageExporter.copyToPasteboard(cropped)
+            CaptureResults.shared.copy(cropped, scale: scale)
         case .recognizeText:
             closeWindow()
-            OcrService.recognizeAndCopy(cropped)
+            CaptureResults.shared.recognizeText(in: cropped)
         }
         finish()
     }
@@ -407,8 +493,9 @@ final class SnipController {
         case .success(let transcript):
             let normalized = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
             pendingDictationImage = nil
+            let scale = capturedFrame?.display.scaleFactor ?? 1
             closeWindow()
-            ImageExporter.copyToPasteboard(image, transcript: normalized)
+            CaptureResults.shared.copy(image, scale: scale, transcript: normalized)
             finish()
         case .failure(let failure):
             selectionView?.dictationBadge = .error(failure.message)

@@ -12,10 +12,14 @@ final class DemoTypeController {
 
         var errorDescription: String? {
             switch self {
-            case .noFileSpecified: return "No DemoType file specified"
-            case .fileTooLarge: return "Unsupported DemoType file size"
-            case .unrecognizedContent: return "Unrecognized DemoType file content"
-            case .loadingFailed: return "Error loading DemoType file"
+            case .noFileSpecified:
+                return L10n.t("Choose a text file for Auto Typing first (Settings ▸ DemoType).", "請先到「設定 ▸ DemoType」選擇要自動輸入的文字檔。")
+            case .fileTooLarge:
+                return L10n.t("The Auto Typing file is empty or larger than 1 MB.", "自動打字的檔案是空的，或超過 1 MB。")
+            case .unrecognizedContent:
+                return L10n.t("The Auto Typing file has no readable text.", "讀不出自動打字檔案的文字，請存成 UTF-8 純文字檔。")
+            case .loadingFailed:
+                return L10n.t("The Auto Typing file could not be opened.", "無法開啟自動打字的檔案。")
             }
         }
     }
@@ -47,7 +51,6 @@ final class DemoTypeController {
     private static let maxTypingDelayMs = 100
     private static let maxPauseSeconds = 86_400
     private static let typingVariance = 1.0
-    private static let injectedEventMarker: Int64 = 0x5A495444
     private static let endControl = "[end]"
 
     private let settingsStore: SettingsStore
@@ -57,18 +60,16 @@ final class DemoTypeController {
     private var segmentStarts: [String.Index] = []
     private var index: String.Index?
     private var task: Task<Void, Never>?
-    private var userKeyContinuation: CheckedContinuation<Bool, Never>?
-    private var userKeyMonitor: Any?
-    private var userEventTap: CFMachPort?
-    private var userEventSource: CFRunLoopSource?
-    private var userKeyTimeoutTask: Task<Void, Never>?
+    private var keys: DemoTypeKeys?
+    /// The teacher's clipboard while a [paste] borrows it.
+    private var borrowed: (clipboard: PasteboardSnapshot, changeCount: Int)?
 
     init(settingsStore: SettingsStore) {
         self.settingsStore = settingsStore
     }
 
     func startOrStop() {
-        if let task, !task.isCancelled {
+        guard task == nil else {
             cancelActiveTask()
             return
         }
@@ -76,6 +77,13 @@ final class DemoTypeController {
         do {
             let settings = settingsStore.load()
             try loadTextIfNeeded(settings: settings)
+            guard let keys = startListening(userDriven: settings.demoTypeUserDriven) else { return }
+            self.keys = keys
+            GlassToast.shared.show(
+                symbol: "keyboard",
+                title: L10n.t("Auto Typing — Esc stops", "自動打字中，按 Esc 停止"),
+                message: settings.demoTypeUserDriven
+                    ? L10n.t("Press any keys; the script appears.", "隨意按鍵，就會打出腳本的下一個字。") : nil)
             let savedIndex = index ?? text.startIndex
             let start = savedIndex >= text.endIndex ? text.startIndex : savedIndex
             task = Task { [weak self] in
@@ -87,7 +95,7 @@ final class DemoTypeController {
     }
 
     func reset() {
-        if let task, !task.isCancelled {
+        guard task == nil else {
             cancelActiveTask()
             return
         }
@@ -110,7 +118,7 @@ final class DemoTypeController {
 
         while cursor < text.endIndex, !Task.isCancelled {
             if userDriven {
-                guard await waitForUserKey() else { break }
+                guard await keys?.next() == true else { break }
                 let result = await emitNextToken(startingAt: cursor, userDriven: true)
                 cursor = result.nextIndex
                 if result.ended {
@@ -132,6 +140,12 @@ final class DemoTypeController {
             cursor = text.startIndex
         }
         index = cursor
+        if keys?.timedOut == true {
+            GlassToast.shared.show(symbol: "keyboard", title: L10n.t("Auto Typing ended", "自動打字已結束"),
+                                   message: L10n.t("No key was pressed for a while.", "有一段時間沒有按鍵。"))
+        }
+        keys?.stop()
+        keys = nil
         task = nil
     }
 
@@ -154,6 +168,8 @@ final class DemoTypeController {
             }
         case .paste(let string):
             paste(string)
+            // Let the app take the text before anything else is typed.
+            try? await Task.sleep(nanoseconds: 120_000_000)
         case .end:
             segmentStarts.append(token.nextIndex)
             return (token.nextIndex, true)
@@ -428,109 +444,27 @@ final class DemoTypeController {
         }
     }
 
-    private func waitForUserKey() async -> Bool {
-        await withCheckedContinuation { continuation in
-            userKeyContinuation = continuation
-            userKeyTimeoutTask = Task { [weak self] in
-                try? await Task.sleep(nanoseconds: 5_000_000_000)
-                self?.completeUserKeyWait(shouldContinue: false)
-            }
-            if installBlockingUserKeyTap() {
-                return
-            }
-            userKeyMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.keyUp]) { [weak self] event in
-                Task { @MainActor in
-                    self?.completeUserKeyWait(shouldContinue: event.keyCode != kVK_Escape)
-                }
-            }
-        }
-    }
-
-    private func installBlockingUserKeyTap() -> Bool {
-        let mask = CGEventMask(1 << CGEventType.keyDown.rawValue) | CGEventMask(1 << CGEventType.keyUp.rawValue)
-        let selfPointer = Unmanaged.passUnretained(self).toOpaque()
-        guard let tap = CGEvent.tapCreate(
-            tap: .cgSessionEventTap,
-            place: .headInsertEventTap,
-            options: .defaultTap,
-            eventsOfInterest: mask,
-            callback: { _, type, event, userInfo in
-                guard let userInfo else { return Unmanaged.passUnretained(event) }
-                if event.getIntegerValueField(.eventSourceUserData) == DemoTypeController.injectedEventMarker {
-                    return Unmanaged.passUnretained(event)
-                }
-                if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-                    let controller = Unmanaged<DemoTypeController>.fromOpaque(userInfo).takeUnretainedValue()
-                    Task { @MainActor in
-                        controller.completeUserKeyWait(shouldContinue: false)
-                    }
-                    return Unmanaged.passUnretained(event)
-                }
-                let flags = event.flags
-                let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
-                if !flags.intersection([.maskCommand, .maskControl, .maskAlternate, .maskShift]).isEmpty {
-                    return Unmanaged.passUnretained(event)
-                }
-
-                if type == .keyDown {
-                    return nil
-                }
-
-                if type == .keyUp {
-                    let controller = Unmanaged<DemoTypeController>.fromOpaque(userInfo).takeUnretainedValue()
-                    Task { @MainActor in
-                        controller.completeUserKeyWait(shouldContinue: keyCode != kVK_Escape)
-                    }
-                    return nil
-                } else {
-                    return Unmanaged.passUnretained(event)
-                }
-            },
-            userInfo: selfPointer
-        ) else {
-            return false
-        }
-
-        guard let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0) else {
-            CFMachPortInvalidate(tap)
-            return false
-        }
-        userEventTap = tap
-        userEventSource = source
-        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
-        CGEvent.tapEnable(tap: tap, enable: true)
-        return true
-    }
-
-    private func completeUserKeyWait(shouldContinue: Bool) {
-        let continuation = userKeyContinuation
-        clearUserKeyWait()
-        continuation?.resume(returning: shouldContinue)
-    }
-
     private func cancelActiveTask() {
         task?.cancel()
-        task = nil
-        completeUserKeyWait(shouldContinue: false)
+        keys?.finish()
     }
 
-    private func clearUserKeyWait() {
-        userKeyTimeoutTask?.cancel()
-        userKeyTimeoutTask = nil
-        if let userKeyMonitor {
-            NSEvent.removeMonitor(userKeyMonitor)
-        }
-        userKeyMonitor = nil
-        if let userEventSource {
-            CFRunLoopRemoveSource(CFRunLoopGetMain(), userEventSource, .commonModes)
-        }
-        userEventSource = nil
-        if let userEventTap {
-            CGEvent.tapEnable(tap: userEventTap, enable: false)
-            CFMachPortInvalidate(userEventTap)
-        }
-        userEventTap = nil
-        userKeyContinuation = nil
+    /// Typing for the teacher needs the Accessibility permission.
+    private func startListening(userDriven: Bool) -> DemoTypeKeys? {
+        let keys = DemoTypeKeys(everyKey: userDriven) { [weak self] in self?.cancelActiveTask() }
+        if CGPreflightPostEventAccess(), keys.start() { return keys }
+        CGRequestPostEventAccess()
+        GlassToast.shared.show(
+            symbol: "accessibility", title: L10n.t("Auto Typing needs Accessibility", "自動打字需要「輔助使用」權限"),
+            message: L10n.t("Turn on TeachLens there, then try again.", "請在系統設定開啟 TeachLens，再試一次。"),
+            tint: .orange,
+            action: GlassToast.Action(title: L10n.t("Open Settings", "打開設定")) {
+                if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+                    NSWorkspace.shared.open(url)
+                }
+            },
+            duration: 8)
+        return nil
     }
 
     private func type(_ string: String) {
@@ -565,8 +499,19 @@ final class DemoTypeController {
     }
 
     private func paste(_ string: String) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(string, forType: .string)
+        let board = NSPasteboard.general
+        let clipboard = borrowed.flatMap { $0.changeCount == board.changeCount ? $0.clipboard : nil } ?? PasteboardSnapshot(board)
+        board.clearContents()
+        board.setString(string, forType: .string)
+        let changeCount = board.changeCount
+        borrowed = (clipboard, changeCount)
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 700_000_000)
+            // Something else was copied or pasted meanwhile: leave that alone.
+            guard let self, self.borrowed?.changeCount == changeCount else { return }
+            self.borrowed = nil
+            if board.changeCount == changeCount { clipboard.restore(to: board) }
+        }
         let source = CGEventSource(stateID: .combinedSessionState)
         let keyCode = CGKeyCode(kVK_ANSI_V)
         let down = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: true)
@@ -580,12 +525,146 @@ final class DemoTypeController {
     }
 
     private func markInjected(_ event: CGEvent?) {
-        event?.setIntegerValueField(.eventSourceUserData, value: Self.injectedEventMarker)
+        event?.setIntegerValueField(.eventSourceUserData, value: InjectedKeys.marker)
     }
 
     private func present(_ error: Error) {
         let alert = NSAlert(error: error)
         alert.runModal()
+    }
+}
+
+/// Listens to the keyboard while Auto Typing runs. Esc ends it. When the
+/// teacher's own typing drives the script, every other key asks for the next
+/// character and never reaches the app; ⌘, ⌃ and ⌥ shortcuts still do.
+@MainActor
+private final class DemoTypeKeys {
+    private static let patience: TimeInterval = 120
+
+    private let everyKey: Bool
+    private let onEscape: () -> Void
+    private var tap: CFMachPort?
+    private var source: CFRunLoopSource?
+    private var swallowed: Set<Int> = []
+    /// Keys pressed while the last character was still being typed.
+    private var pending = 0
+    private var waiter: CheckedContinuation<Bool, Never>?
+    private var finished = false
+    private(set) var timedOut = false
+
+    init(everyKey: Bool, onEscape: @escaping () -> Void) {
+        self.everyKey = everyKey
+        self.onEscape = onEscape
+    }
+
+    func start() -> Bool {
+        let mask = CGEventMask(1 << CGEventType.keyDown.rawValue) | CGEventMask(1 << CGEventType.keyUp.rawValue)
+        guard let tap = CGEvent.tapCreate(
+            tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap, eventsOfInterest: mask,
+            callback: { _, type, event, refcon in
+                let pass = Unmanaged.passUnretained(event)
+                guard let refcon, event.getIntegerValueField(.eventSourceUserData) != InjectedKeys.marker else { return pass }
+                let typeRaw = type.rawValue
+                let keyCode = Int(event.getIntegerValueField(.keyboardEventKeycode))
+                let isShortcut = !event.flags.intersection([.maskCommand, .maskControl, .maskAlternate]).isEmpty
+                let address = UInt(bitPattern: refcon)
+                let swallow = MainActor.assumeIsolated { () -> Bool in
+                    guard let pointer = UnsafeMutableRawPointer(bitPattern: address) else { return false }
+                    return Unmanaged<DemoTypeKeys>.fromOpaque(pointer).takeUnretainedValue()
+                        .handle(typeRaw: typeRaw, keyCode: keyCode, isShortcut: isShortcut)
+                }
+                return swallow ? nil : pass
+            },
+            userInfo: Unmanaged.passUnretained(self).toOpaque()
+        ) else { return false }
+        self.tap = tap
+        source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
+        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+        CGEvent.tapEnable(tap: tap, enable: true)
+        return true
+    }
+
+    func stop() {
+        finish()
+        if let source { CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes) }
+        if let tap {
+            CGEvent.tapEnable(tap: tap, enable: false)
+            CFMachPortInvalidate(tap)
+        }
+        source = nil
+        tap = nil
+    }
+
+    /// Waits for the teacher's next key. False once Auto Typing should end.
+    func next() async -> Bool {
+        if finished { return false }
+        if pending > 0 {
+            pending -= 1
+            return true
+        }
+        let patience = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(Self.patience * 1_000_000_000))
+            guard !Task.isCancelled, let self else { return }
+            self.timedOut = true
+            self.finish()
+        }
+        defer { patience.cancel() }
+        return await withCheckedContinuation { waiter = $0 }
+    }
+
+    func finish() {
+        finished = true
+        waiter?.resume(returning: false)
+        waiter = nil
+    }
+
+    private func handle(typeRaw: UInt32, keyCode: Int, isShortcut: Bool) -> Bool {
+        switch CGEventType(rawValue: typeRaw) {
+        case .tapDisabledByTimeout, .tapDisabledByUserInput:
+            if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
+            return false
+        case .keyUp:
+            return swallowed.remove(keyCode) != nil
+        case .keyDown where !isShortcut:
+            if keyCode == kVK_Escape {
+                swallowed.insert(keyCode)
+                onEscape()
+                return true
+            }
+            guard everyKey, !finished else { return false }
+            swallowed.insert(keyCode)
+            if let waiter {
+                self.waiter = nil
+                waiter.resume(returning: true)
+            } else {
+                pending = min(pending + 1, 3)
+            }
+            return true
+        default:
+            return false
+        }
+    }
+}
+
+/// Everything on the clipboard, so it can be put back.
+private struct PasteboardSnapshot {
+    private let items: [[NSPasteboard.PasteboardType: Data]]
+
+    init(_ board: NSPasteboard) {
+        items = (board.pasteboardItems ?? []).map { item in
+            var contents: [NSPasteboard.PasteboardType: Data] = [:]
+            for type in item.types { contents[type] = item.data(forType: type) }
+            return contents
+        }
+    }
+
+    func restore(to board: NSPasteboard) {
+        board.clearContents()
+        board.writeObjects(items.map { contents in
+            let item = NSPasteboardItem()
+            for (type, data) in contents { item.setData(data, forType: type) }
+            return item
+        })
     }
 }
 #endif

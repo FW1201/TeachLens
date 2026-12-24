@@ -27,8 +27,10 @@ enum KeystrokeSelfTests {
         try testSettingsDecodeToleratesMissingKeys()
         try testKeystrokeDefaultHotkeyDoesNotCollideWithZoomIt()
         try testHotkeyConflictDetection()
-        try testRecordingCompositePlacesHUD()
         try testCustomShortcuts()
+        try KeystrokeAccuracySelfTests.run()
+        try testEventFlagsToModifiers()
+        try testClickEffect()
     }
 
     private static func expect(_ condition: Bool, _ message: String) throws {
@@ -67,6 +69,48 @@ enum KeystrokeSelfTests {
         try expect(KeyCodeMap.isModifierDown(keyCode: kVK_ANSI_A, flags: 0) == nil, "A letter is not a modifier")
     }
 
+    private static func testEventFlagsToModifiers() throws {
+        let flags = CGEventFlags.maskCommand.rawValue | CGEventFlags.maskShift.rawValue | CGEventFlags.maskSecondaryFn.rawValue
+        try expect(KeyCodeMap.modifiers(in: flags) == [KeyName.metaLeft, KeyName.shiftLeft],
+                   "Event flags should name ⌘ and ⇧ but not fn, got \(KeyCodeMap.modifiers(in: flags))")
+        try expect(KeyCodeMap.modifiers(in: 0).isEmpty, "No flags, no modifiers")
+        try expect(Set(KeyCodeMap.codes[KeyName.alt] ?? []) == [kVK_Option, kVK_RightOption], "Both ⌥ keys share a name")
+        try expect(KeyCodeMap.isHeld(KeyName.drag, mouseButtons: 1) && !KeyCodeMap.isHeld(KeyName.mouseRight, mouseButtons: 1)
+                   && KeyCodeMap.isHeld(KeyName.mouseMiddle, mouseButtons: 4), "Buttons should follow the mouse state")
+    }
+
+    private static func testClickEffect() throws {
+        // The ring colour stands out from a white page (3:1 is the WCAG
+        // minimum for graphics); the white edge does it on dark ones.
+        func luminance(_ color: CGColor) -> Double {
+            let c = (color.components ?? []).prefix(3).map { v -> Double in
+                v <= 0.03928 ? Double(v) / 12.92 : pow((Double(v) + 0.055) / 1.055, 2.4)
+            }
+            return c.count == 3 ? 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2] : 1
+        }
+        for color in [ClickEffectView.primaryColor, ClickEffectView.secondaryColor] {
+            let contrast = 1.05 / (luminance(color) + 0.05)
+            try expect(contrast >= 3, "Click rings need 3:1 contrast on white, got \(contrast)")
+        }
+
+        let view = ClickEffectView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+        view.press(KeyName.mouseLeft, at: CGPoint(x: 100, y: 100), color: ClickEffectView.primaryColor, scale: 1)
+        try expect(view.isPressing && view.layer?.sublayers?.count == 1, "A press should show one ring at once")
+        view.move(to: CGPoint(x: 160, y: 120))
+        try expect(view.layer?.sublayers?.first?.position == CGPoint(x: 160, y: 120), "A held ring should follow a drag")
+        view.release(KeyName.mouseLeft)
+        try expect(!view.isPressing, "Releasing the button should let go of the ring")
+        view.press(KeyName.mouseLeft, at: .zero, color: ClickEffectView.primaryColor, scale: 1, followsPointer: false)
+        view.move(to: CGPoint(x: 50, y: 50))
+        try expect(!view.isPressing, "On the whiteboard a drag should let go of the ring")
+        view.press(KeyName.mouseRight, at: .zero, color: ClickEffectView.secondaryColor, scale: 1)
+        view.releaseAll(heldFor: 60)
+        try expect(view.isPressing, "A ring just pressed is not stuck")
+        view.releaseAll()
+        view.clear()
+        try expect(!view.isPressing && (view.layer?.sublayers ?? []).isEmpty, "Clearing should remove every ring")
+    }
+
     private static func testDisplayOrderUsesMacModifierOrder() throws {
         let ordered = KeyName.displayOrder([KeyName.metaLeft, "KeyS", KeyName.shiftLeft, KeyName.controlLeft, KeyName.alt])
         try expect(ordered == [KeyName.controlLeft, KeyName.alt, KeyName.shiftLeft, KeyName.metaLeft, "KeyS"],
@@ -79,7 +123,7 @@ enum KeystrokeSelfTests {
             KeystrokeKey(name: KeyName.shiftLeft, at: 0),
             KeystrokeKey(name: "Num4", at: 0)
         ], createdAt: 0)
-        let display = KeystrokeDisplayGroup.make(from: group, index: 0)
+        let display = KeystrokeDisplayGroup.make(from: group)
         try expect(display.modifierGlyphs == "⇧⌘", "Expected merged glyphs ⇧⌘, got \(display.modifierGlyphs)")
         try expect(display.chips.map(\.text) == ["4"], "Expected a single 4 chip, got \(display.chips.map(\.text))")
     }
@@ -219,7 +263,7 @@ enum KeystrokeSelfTests {
         func display(_ names: [String]) -> KeystrokeDisplayGroup {
             var e = engine { $0.filter = .none }
             for (i, name) in names.enumerated() { e.keyDown(name, at: Double(i) * 0.01) }
-            return KeystrokeDisplayGroup.make(from: e.groups.last!, index: 0)
+            return KeystrokeDisplayGroup.make(from: e.groups.last!)
         }
         let copy = display([KeyName.metaLeft, "KeyC"])
         guard let win = copy.windowsPrimary() else { throw SelfTestError.failure("Keystroke: ⌘C should have a Windows pill") }
@@ -342,42 +386,6 @@ enum KeystrokeSelfTests {
                    "Expected ⌃0, got \(HotkeyConflicts.displayString(keyCode: kVK_ANSI_0, modifiers: control))")
     }
 
-    /// The HUD image must land where it sits on screen when composited into an
-    /// overlay-rendered recording frame.
-    private static func testRecordingCompositePlacesHUD() throws {
-        let display = DisplayDescriptor(id: 1, frame: CGRect(x: 0, y: 0, width: 100, height: 80), scaleFactor: 1)
-        func solid(_ width: Int, _ height: Int, _ rgba: (UInt8, UInt8, UInt8, UInt8)) throws -> CGImage {
-            var pixels = [UInt8](repeating: 0, count: width * height * 4)
-            for i in stride(from: 0, to: pixels.count, by: 4) {
-                pixels[i] = rgba.0; pixels[i + 1] = rgba.1; pixels[i + 2] = rgba.2; pixels[i + 3] = rgba.3
-            }
-            guard let provider = CGDataProvider(data: Data(pixels) as CFData),
-                  let image = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
-                                      bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
-                                      bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
-                                      provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent) else {
-                throw SelfTestError.failure("Could not build test image")
-            }
-            return image
-        }
-        let base = try solid(100, 80, (0, 0, 0, 255))
-        let hud = try solid(20, 10, (255, 255, 255, 255))
-        // Bottom-left corner of the screen in AppKit coordinates (origin bottom-left).
-        let frame = KeystrokeRecordingFrame(image: hud, frame: CGRect(x: 10, y: 5, width: 20, height: 10))
-        let out = RecordingController.composite(frame, over: base, display: display, sourceRect: nil)
-        guard let data = out.dataProvider?.data, let bytes = CFDataGetBytePtr(data) else {
-            throw SelfTestError.failure("Could not read composited image")
-        }
-        func brightness(x: Int, yFromTop: Int) -> Int {
-            let offset = yFromTop * out.bytesPerRow + x * 4
-            return Int(bytes[offset]) + Int(bytes[offset + 1]) + Int(bytes[offset + 2])
-        }
-        // Image rows run top to bottom: the HUD covers rows 65..<75 and columns 10..<30.
-        try expect(brightness(x: 20, yFromTop: 70) > 600, "HUD should be drawn near the bottom-left")
-        try expect(brightness(x: 20, yFromTop: 10) < 30, "Top of the frame should stay untouched")
-        try expect(brightness(x: 60, yFromTop: 70) < 30, "Area right of the HUD should stay untouched")
-    }
-
     private static func testCustomShortcuts() throws {
         var settings = KeystrokeSettings()
         try expect(settings.customShortcuts.isEmpty, "No custom shortcuts by default")
@@ -401,11 +409,11 @@ enum KeystrokeSelfTests {
             KeystrokeKey(name: KeyName.metaRight, at: 0),
             KeystrokeKey(name: "KeyK", at: 0)
         ], createdAt: 0)
-        let display = KeystrokeDisplayGroup.make(from: group, index: 0, custom: settings.customShortcuts)
+        let display = KeystrokeDisplayGroup.make(from: group, custom: settings.customShortcuts)
         try expect(display.customLabel == "插入連結", "Expected the caption, got \(display.customLabel ?? "nil")")
         try expect(display.windowsText == "Ctrl + K", "Expected the Windows override, got \(display.windowsText ?? "nil")")
         try expect(display.windowsPrimary()?.customLabel == "插入連結", "Windows-first keeps the caption")
-        let other = KeystrokeDisplayGroup.make(from: group, index: 0)
+        let other = KeystrokeDisplayGroup.make(from: group)
         try expect(other.customLabel == nil, "No caption without custom shortcuts")
 
         try expect(settings.customShortcuts[1].displayText == "⌘K", "Expected ⌘K, got \(settings.customShortcuts[1].displayText)")

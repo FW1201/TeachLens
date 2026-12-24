@@ -127,11 +127,11 @@ enum SnipDictationBadge: Equatable {
     var text: String {
         switch self {
         case .preparing:
-            return "Preparing dictation…"
+            return L10n.t("Preparing dictation…", "準備聽寫中…")
         case .listening:
-            return "Listening — release to snip"
+            return L10n.t("Listening — release to snip", "聆聽中，放開滑鼠即截圖")
         case .transcribing:
-            return "Transcribing… Esc cancels"
+            return L10n.t("Transcribing… Esc cancels", "轉成文字中，按 Esc 取消")
         case .error(let message):
             return message
         }
@@ -265,7 +265,7 @@ private final class SnipDictationCapture: @unchecked Sendable {
             }
             guard let device else {
                 stop(generation: generation)
-                return "No microphone is available for snip dictation."
+                return L10n.t("No microphone is available.", "找不到可用的麥克風。")
             }
 
             let session = AVCaptureSession()
@@ -273,7 +273,7 @@ private final class SnipDictationCapture: @unchecked Sendable {
             let input = try AVCaptureDeviceInput(device: device)
             guard session.canAddInput(input) else {
                 stop(generation: generation)
-                return "The selected microphone cannot be used for dictation."
+                return L10n.t("The chosen microphone can’t be used.", "選擇的麥克風無法使用。")
             }
             session.addInput(input)
 
@@ -281,14 +281,14 @@ private final class SnipDictationCapture: @unchecked Sendable {
             output.setSampleBufferDelegate(audioOutput, queue: sampleQueue)
             guard session.canAddOutput(output) else {
                 stop(generation: generation)
-                return "Microphone audio could not be connected to Speech Recognition."
+                return L10n.t("The microphone couldn’t be connected.", "無法接上麥克風的聲音。")
             }
             session.addOutput(output)
             session.startRunning()
             return nil
         } catch {
             stop(generation: generation)
-            return "Microphone setup failed: \(error.localizedDescription)"
+            return L10n.t("The microphone couldn’t start: \(error.localizedDescription)", "麥克風無法啟動：\(error.localizedDescription)")
         }
     }
 
@@ -376,13 +376,13 @@ final class SnipDictationSession {
             guard let self else { return }
             guard await self.ensureMicrophonePermission(), !Task.isCancelled else {
                 if !Task.isCancelled {
-                    self.fail("Microphone permission is required for snip dictation.")
+                    self.fail(L10n.t("Allow Microphone for TeachLens first.", "請先允許 TeachLens 使用「麥克風」。"))
                 }
                 return
             }
             guard await self.ensureSpeechPermission(), !Task.isCancelled else {
                 if !Task.isCancelled {
-                    self.fail("Speech Recognition permission is required for snip dictation.")
+                    self.fail(L10n.t("Allow Speech Recognition for TeachLens first.", "請先允許 TeachLens 使用「語音辨識」。"))
                 }
                 return
             }
@@ -414,7 +414,7 @@ final class SnipDictationSession {
             }
         case .none:
             if stateMachine.phase == .failed {
-                complete(.failure(pendingFailure ?? .message("Dictation could not start.")))
+                complete(.failure(pendingFailure ?? .message(L10n.t("Dictation couldn’t start.", "聽寫無法啟動。"))))
             }
         }
     }
@@ -471,11 +471,11 @@ final class SnipDictationSession {
 
     private func prepareRecognition(deviceID: String, generation: Int) {
         guard let recognizer = SFSpeechRecognizer(locale: Locale.current) else {
-            fail("Speech Recognition is not supported for the current language.")
+            fail(L10n.t("Speech recognition isn’t available for this language.", "這個語言無法使用語音辨識。"))
             return
         }
         guard recognizer.isAvailable else {
-            fail("Speech Recognition is currently unavailable.")
+            fail(L10n.t("Speech recognition is unavailable right now.", "目前無法使用語音辨識。"))
             return
         }
         let request = SFSpeechAudioBufferRecognitionRequest()
@@ -549,7 +549,7 @@ final class SnipDictationSession {
             if stateMachine.phase == .finalizing, isNoSpeechError(error) {
                 complete(.success(latestTranscript))
             } else {
-                fail("Dictation failed: \(error.message)")
+                fail(L10n.t("Dictation failed: \(error.message)", "聽寫失敗：\(error.message)"))
             }
         }
     }
@@ -577,7 +577,7 @@ final class SnipDictationSession {
         timeoutTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(Self.finalizationTimeout))
             guard !Task.isCancelled, let self else { return }
-            self.fail("Dictation timed out while transcribing.")
+            self.fail(L10n.t("Dictation took too long.", "聽寫轉換逾時。"))
         }
     }
 

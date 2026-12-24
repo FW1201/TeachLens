@@ -1,8 +1,8 @@
 import AppKit
 @preconcurrency import ScreenCaptureKit
+import SwiftUI
 
-/// Draws a blue capture border plus an instruction banner around the panorama
-/// region. It lives in a click-through, non-shareable window so it never
+/// Draws a blue capture border around the panorama region. It lives in a click-through, non-shareable window so it never
 /// appears in the captured frames. Blue keeps it distinct from the orange
 /// screen-recording border.
 @MainActor
@@ -20,21 +20,37 @@ private final class PanoramaBorderView: NSView {
 }
 
 @MainActor
-private final class PanoramaProgressWindow: NSWindow {
-    var onCancel: (() -> Void)?
+private final class PanoramaHUDModel: ObservableObject {
+    @Published var text = ""
+    /// 0 to 1 while the pictures are being joined, otherwise nil.
+    @Published var progress: Double?
+    var cancel: () -> Void = {}
+}
 
-    override var canBecomeKey: Bool { true }
+/// Says what to do while scrolling, then shows how far the joining is.
+private struct PanoramaHUDView: View {
+    @ObservedObject var model: PanoramaHUDModel
 
-    override func cancelOperation(_ sender: Any?) {
-        onCancel?()
-    }
-
-    override func keyDown(with event: NSEvent) {
-        if event.keyCode == 53 {
-            onCancel?()
-        } else {
-            super.keyDown(with: event)
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "rectangle.split.1x2")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.blue)
+            Text(model.text)
+                .font(.system(size: 13, weight: .medium, design: .rounded))
+                .monospacedDigit()
+            if let progress = model.progress {
+                ProgressView(value: progress)
+                    .frame(width: 120)
+                Button(L10n.t("Cancel", "取消")) { model.cancel() }
+                    .controlSize(.small)
+            }
         }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .fixedSize()
+        .chromeSurface(Capsule())
+        .padding(14)
     }
 }
 
@@ -50,7 +66,6 @@ final class PanoramaController {
     private let displayManager: DisplayManager
     private let permissionService: PermissionService
     private let settingsStore: SettingsStore
-    private let userSelectedResourceAccess: UserSelectedResourceAccess
 
     private(set) var isCapturing = false
     private var stopRequested = false
@@ -70,10 +85,8 @@ final class PanoramaController {
     var onWillShowSaveDialog: (() -> Void)?
 
     private var borderWindow: NSWindow?
-    private var bannerWindow: NSWindow?
-    private var completionWindow: NSWindow?
-    private var progressWindow: NSWindow?
-    private var progressIndicator: NSProgressIndicator?
+    private var hudPanel: NSPanel?
+    private let hud = PanoramaHUDModel()
     private var stitchTask: Task<PanoramaStitcher.Frame?, Never>?
     private var stitchCancelled = false
     private var captureDisplay: DisplayDescriptor?
@@ -87,13 +100,11 @@ final class PanoramaController {
     init(
         displayManager: DisplayManager,
         permissionService: PermissionService,
-        settingsStore: SettingsStore,
-        userSelectedResourceAccess: UserSelectedResourceAccess
+        settingsStore: SettingsStore
     ) {
         self.displayManager = displayManager
         self.permissionService = permissionService
         self.settingsStore = settingsStore
-        self.userSelectedResourceAccess = userSelectedResourceAccess
     }
 
     /// Toggles panorama capture. The first call selects a region and begins
@@ -138,8 +149,8 @@ final class PanoramaController {
 
     private func selectRegion(on display: DisplayDescriptor, completion: @escaping (CGRect?) -> Void) {
         Task { @MainActor in
-            guard let image = await self.captureRegion(display: display, region: nil) else {
-                NSSound.beep()
+            guard let image = await self.captureStill(of: display) else {
+                Self.report(L10n.t("The panorama couldn’t start", "無法開始長截圖"), ok: false)
                 completion(nil)
                 return
             }
@@ -206,7 +217,7 @@ final class PanoramaController {
 
             guard let (filter, configuration) = await makeRegionCapture(display: display, region: region) else {
                 onStateChange?(false)
-                NSSound.beep()
+                Self.report(L10n.t("The panorama couldn’t start", "無法開始長截圖"), ok: false)
                 return
             }
 
@@ -218,7 +229,7 @@ final class PanoramaController {
                 if frames.isEmpty || !PanoramaStitcher.isNearDuplicate(frames[frames.count - 1], frame) {
                     frames.append(frame)
                     totalBytes += frameBytes
-                    updateBanner(captureText(frameCount: frames.count))
+                    showHUD(captureText(frameCount: frames.count))
                 }
             }
 
@@ -237,7 +248,7 @@ final class PanoramaController {
             if captureCancelled {
                 isCapturing = false
                 onStateChange?(false)
-                showCompletion(message: "Panorama cancelled")
+                Self.report(L10n.t("Panorama cancelled", "已取消長截圖"), ok: false)
                 return
             }
 
@@ -248,20 +259,18 @@ final class PanoramaController {
                 }
             }
 
-            // Capture finished: drop the live border, switch the banner to a
-            // processing message, and report the recording state as stopped.
+            // Capture finished: drop the live border and report the capture as
+            // stopped.
             isCapturing = false
             borderWindow?.orderOut(nil)
             borderWindow = nil
             onStateChange?(false)
-            updateBanner("TeachLens panorama stitching...")
 
             #if DEBUG
             Self.dumpFramesIfRequested(frames)
             #endif
 
-            let message = await finishCapture(frames: frames, save: save)
-            showCompletion(message: message)
+            await finishCapture(frames: frames, save: save)
         }
     }
 
@@ -283,21 +292,26 @@ final class PanoramaController {
     #endif
 
     private func captureText(frameCount: Int) -> String {
-        let frameWord = frameCount == 1 ? "frame" : "frames"
-        return "Panorama: scroll the content, then press the shortcut again to finish — \(frameCount) \(frameWord)"
+        let shortcut = settingsStore.load()
+        let keys = HotkeyConflicts.displayString(keyCode: shortcut.panoramaHotKeyCode, modifiers: shortcut.panoramaHotKeyModifiers)
+        return L10n.t("Scroll slowly, then press \(keys) to finish · \(frameCount)",
+                      "請慢慢捲動，完成後按 \(keys)，Esc 取消 · \(frameCount) 張")
     }
 
-    private func finishCapture(frames: [PanoramaStitcher.Frame], save: Bool) async -> String {
-        guard !frames.isEmpty else { return "Panorama cancelled — nothing captured" }
+    private static func report(_ title: String, ok: Bool) {
+        GlassToast.shared.show(symbol: ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill",
+                               title: title, tint: ok ? .green : .orange)
+    }
 
-        // Swap the capture banner for a determinate progress dialog so the user
-        // can see that stitching is underway (it can take a while on long runs).
-        bannerWindow?.orderOut(nil)
-        bannerWindow = nil
-        stitchCancelled = false
-        showStitchingProgress { [weak self] in
-            self?.cancelStitching()
+    private func finishCapture(frames: [PanoramaStitcher.Frame], save: Bool) async {
+        guard !frames.isEmpty else {
+            Self.report(L10n.t("Nothing was captured", "沒有擷取到畫面"), ok: false)
+            return
         }
+
+        // Joining can take a while on long captures, so show how far it is.
+        stitchCancelled = false
+        showHUD(L10n.t("Joining the pictures…", "正在接合長截圖…"), progress: 0)
 
         // Stitch off the main actor; it is CPU-heavy and AppKit-free. The
         // progress closure is `@Sendable` and hops back to the main actor to
@@ -315,58 +329,36 @@ final class PanoramaController {
         stitchTask = nil
         let wasCancelled = stitchCancelled
 
-        hideStitchingProgress()
+        hideHUD()
 
         if wasCancelled {
-            return "Panorama stitching cancelled"
+            Self.report(L10n.t("Panorama cancelled", "已取消長截圖"), ok: false)
+            return
         }
-
         guard let stitched, let cgImage = Self.makeCGImage(from: stitched) else {
-            NSSound.beep()
-            return "Panorama failed to stitch"
+            Self.report(L10n.t("The pictures couldn’t be joined. Try scrolling more slowly.",
+                               "無法接合，請放慢捲動速度再試一次"), ok: false)
+            return
         }
 
+        let scale = captureDisplay?.scaleFactor ?? 1
         if save {
-            ImageExporter.saveImage(
-                cgImage,
-                settings: settingsStore.load(),
-                userSelectedResourceAccess: userSelectedResourceAccess
-            ) { [weak self] in
-                self?.onWillShowSaveDialog?()
+            CaptureResults.shared.save(cgImage, scale: scale) { dialog in
+                self.onWillShowSaveDialog?()
+                dialog()
             }
-            return "Panorama ready to save"
         } else {
-            ImageExporter.copyToPasteboard(cgImage)
-            return "Panorama copied to clipboard"
+            CaptureResults.shared.copy(cgImage, scale: scale)
         }
     }
 
     // MARK: - ScreenCaptureKit
 
-    /// Captures the display, optionally cropped to `region` (in view points,
-    /// top-left origin within the display), at native pixel resolution.
-    private func captureRegion(display: DisplayDescriptor, region: CGRect?) async -> CGImage? {
-        do {
-            let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-            guard let scDisplay = content.displays.first(where: { $0.displayID == display.id }) else {
-                return nil
-            }
-            let filter = SCContentFilter(display: scDisplay, excludingWindows: [])
-            let configuration = SCStreamConfiguration()
-            let scale = display.scaleFactor
-            if let region {
-                configuration.sourceRect = region
-                configuration.width = Int(region.width * scale)
-                configuration.height = Int(region.height * scale)
-            } else {
-                configuration.width = Int(display.frame.width * scale)
-                configuration.height = Int(display.frame.height * scale)
-            }
-            configuration.showsCursor = false
-            return try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
-        } catch {
-            return nil
-        }
+    /// The display to choose the region on, at native pixel resolution.
+    private func captureStill(of display: DisplayDescriptor) async -> CGImage? {
+        guard let (filter, configuration) = await makeRegionCapture(
+            display: display, region: CGRect(origin: .zero, size: display.frame.size)) else { return nil }
+        return try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
     }
 
     /// Builds the reusable content filter and configuration for the capture
@@ -376,7 +368,7 @@ final class PanoramaController {
               let scDisplay = content.displays.first(where: { $0.displayID == display.id }) else {
             return nil
         }
-        let filter = SCContentFilter(display: scDisplay, excludingWindows: [])
+        let filter = CaptureFilter.withoutOverlays(content, display: scDisplay)
         let configuration = SCStreamConfiguration()
         let scale = display.scaleFactor
         configuration.sourceRect = region
@@ -399,7 +391,7 @@ final class PanoramaController {
         window.backgroundColor = .clear
         window.isOpaque = false
         window.ignoresMouseEvents = true
-        window.sharingType = .none
+        TeacherWindows.register(window)
         window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
         window.isReleasedWhenClosed = false
 
@@ -409,7 +401,7 @@ final class PanoramaController {
         window.orderFrontRegardless()
         borderWindow = window
 
-        updateBanner(captureText(frameCount: 0))
+        showHUD(captureText(frameCount: 0))
     }
 
     private func makeBorderContainer(displaySize: CGSize, region: CGRect) -> NSView {
@@ -422,91 +414,41 @@ final class PanoramaController {
         return container
     }
 
-    /// Shows or updates the instruction/status banner near the top of the
-    /// capture display.
-    private func updateBanner(_ text: String) {
+    /// Shows or updates the notice near the top of the captured display.
+    private func showHUD(_ text: String, progress: Double? = nil) {
         guard let display = captureDisplay else { return }
-        let window = bannerWindow ?? makeHUDWindow()
-        window.contentView = makeHUDContent(text: text)
-        let size = window.contentView?.fittingSize ?? NSSize(width: 320, height: 36)
-        let originX = display.frame.minX + (display.frame.width - size.width) / 2
-        let originY = display.frame.maxY - size.height - 60
-        window.setFrame(CGRect(x: originX, y: originY, width: size.width, height: size.height), display: true)
-        window.orderFrontRegardless()
-        bannerWindow = window
+        hud.text = text
+        hud.progress = progress
+        hud.cancel = { [weak self] in self?.cancelStitching() }
+        let panel = hudPanel ?? makeHUDPanel()
+        hudPanel = panel
+        // Clicks go through to the page being scrolled, except on Cancel.
+        panel.ignoresMouseEvents = progress == nil
+        panel.contentView?.layoutSubtreeIfNeeded()
+        let size = panel.contentView?.fittingSize ?? NSSize(width: 360, height: 60)
+        panel.setFrame(CGRect(x: display.frame.midX - size.width / 2, y: display.frame.maxY - size.height - 48,
+                              width: size.width, height: size.height), display: true)
+        panel.orderFrontRegardless()
     }
 
-    /// Shows a transient confirmation HUD that auto-dismisses, so clipboard
-    /// copies (which have no other visible result) are noticeable.
-    private func showCompletion(message: String) {
-        guard let display = captureDisplay else { return }
-        let window = makeHUDWindow()
-        window.contentView = makeHUDContent(text: message)
-        let size = window.contentView?.fittingSize ?? NSSize(width: 320, height: 36)
-        let originX = display.frame.minX + (display.frame.width - size.width) / 2
-        let originY = display.frame.maxY - size.height - 60
-        window.setFrame(CGRect(x: originX, y: originY, width: size.width, height: size.height), display: true)
-        window.orderFrontRegardless()
-        completionWindow?.orderOut(nil)
-        completionWindow = window
-
-        Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 1_800_000_000)
-            if self.completionWindow === window {
-                window.orderOut(nil)
-                self.completionWindow = nil
-            }
-        }
+    private func hideHUD() {
+        hudPanel?.orderOut(nil)
+        hudPanel = nil
     }
 
-    // MARK: - Stitching progress
-
-    /// Shows a determinate progress dialog centered on the capture display while
-    /// the frames are stitched, so the user knows work is happening.
-    private func showStitchingProgress(onCancel: @escaping () -> Void) {
-        guard let display = captureDisplay else { return }
-        let window = makeProgressWindow(onCancel: onCancel)
-
-        let label = NSTextField(labelWithString: "TeachLens panorama stitching...")
-        label.font = .systemFont(ofSize: 14, weight: .medium)
-        label.textColor = .white
-        label.sizeToFit()
-
-        let indicator = NSProgressIndicator()
-        indicator.style = .bar
-        indicator.isIndeterminate = false
-        indicator.minValue = 0
-        indicator.maxValue = 100
-        indicator.doubleValue = 0
-
-        let contentWidth: CGFloat = 280
-        let padding: CGFloat = 16
-        let spacing: CGFloat = 12
-        let barHeight: CGFloat = 14
-        let totalHeight = padding + label.frame.height + spacing + barHeight + padding
-        let container = NSView(frame: CGRect(x: 0, y: 0, width: contentWidth + padding * 2, height: totalHeight))
-        container.wantsLayer = true
-        container.layer?.backgroundColor = NSColor(white: 0, alpha: 0.78).cgColor
-        container.layer?.cornerRadius = 10
-
-        // The container is unflipped (bottom-left origin), so place the bar below
-        // the label.
-        indicator.frame = CGRect(x: padding, y: padding, width: contentWidth, height: barHeight)
-        label.frame = CGRect(x: padding, y: padding + barHeight + spacing,
-                             width: contentWidth, height: label.frame.height)
-        container.addSubview(indicator)
-        container.addSubview(label)
-
-        window.contentView = container
-        let size = container.frame.size
-        let originX = display.frame.minX + (display.frame.width - size.width) / 2
-        let originY = display.frame.minY + (display.frame.height - size.height) / 2
-        window.setFrame(CGRect(x: originX, y: originY, width: size.width, height: size.height), display: true)
-        window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
-
-        progressIndicator = indicator
-        progressWindow = window
+    private func makeHUDPanel() -> NSPanel {
+        let panel = NSPanel(contentRect: CGRect(x: 0, y: 0, width: 360, height: 60),
+                            styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.level = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 1)
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = false
+        TeacherWindows.register(panel)
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+        panel.isReleasedWhenClosed = false
+        panel.hidesOnDeactivate = false
+        panel.contentView = FirstClickHostingView(rootView: PanoramaHUDView(model: hud))
+        return panel
     }
 
     private func cancelStitching() {
@@ -515,82 +457,25 @@ final class PanoramaController {
     }
 
     private func updateStitchProgress(_ percent: Int) {
-        progressIndicator?.doubleValue = Double(max(0, min(100, percent)))
-    }
-
-    private func hideStitchingProgress() {
-        progressWindow?.orderOut(nil)
-        progressWindow = nil
-        progressIndicator = nil
-    }
-
-    private func makeProgressWindow(onCancel: @escaping () -> Void) -> NSWindow {
-        let window = PanoramaProgressWindow(
-            contentRect: CGRect(x: 0, y: 0, width: 320, height: 64),
-            styleMask: [.borderless],
-            backing: .buffered,
-            defer: false
-        )
-        window.onCancel = onCancel
-        window.level = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 1)
-        window.isOpaque = false
-        window.backgroundColor = .clear
-        window.ignoresMouseEvents = false
-        window.sharingType = .none
-        window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
-        window.isReleasedWhenClosed = false
-        return window
-    }
-
-    private func makeHUDWindow() -> NSWindow {
-        let window = NSWindow(
-            contentRect: CGRect(x: 0, y: 0, width: 320, height: 36),
-            styleMask: [.borderless],
-            backing: .buffered,
-            defer: false
-        )
-        window.level = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 1)
-        window.isOpaque = false
-        window.backgroundColor = .clear
-        window.ignoresMouseEvents = true
-        window.sharingType = .none
-        window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
-        window.isReleasedWhenClosed = false
-        return window
-    }
-
-    private func makeHUDContent(text: String) -> NSView {
-        let label = NSTextField(labelWithString: text)
-        label.font = .systemFont(ofSize: 14, weight: .medium)
-        label.textColor = .white
-        label.sizeToFit()
-
-        let padding: CGFloat = 12
-        let size = NSSize(width: label.frame.width + padding * 2, height: label.frame.height + padding)
-        let container = NSView(frame: CGRect(origin: .zero, size: size))
-        container.wantsLayer = true
-        container.layer?.backgroundColor = NSColor(white: 0, alpha: 0.7).cgColor
-        container.layer?.cornerRadius = 8
-        label.frame = CGRect(x: padding, y: padding / 2, width: label.frame.width, height: label.frame.height)
-        container.addSubview(label)
-        return container
+        guard hud.progress != nil else { return }
+        hud.progress = Double(max(0, min(100, percent))) / 100
     }
 
     private func hideOverlays() {
         removeEscapeMonitor()
         borderWindow?.orderOut(nil)
         borderWindow = nil
-        bannerWindow?.orderOut(nil)
-        bannerWindow = nil
-        progressWindow?.orderOut(nil)
-        progressWindow = nil
-        progressIndicator = nil
+        hideHUD()
         stitchTask?.cancel()
         stitchTask = nil
     }
 
     /// Requests cancellation of an in-progress scrolling capture (Escape).
     private func cancelCapture() {
+        if stitchTask != nil {
+            cancelStitching()
+            return
+        }
         guard Self.shouldCancelOnEscape(isCapturing: isCapturing, alreadyCancelled: captureCancelled) else { return }
         captureCancelled = true
         stopRequested = true

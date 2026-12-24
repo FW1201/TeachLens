@@ -12,7 +12,9 @@ final class KeystrokeController: NSObject, NSMenuItemValidation {
     private let model: KeystrokeOverlayModel
     private var tap: KeystrokeTap?
     private var panel: NSPanel?
+    private var clicks: ClickEffectView?
     private var timer: Timer?
+    /// The panel's screen in CoreGraphics global coordinates (top-left origin).
     private var screenFrame: CGRect = .zero
     private var didShowPermissionHint = false
     private var permissionRetryTimer: Timer?
@@ -27,7 +29,18 @@ final class KeystrokeController: NSObject, NSMenuItemValidation {
     /// Reports whether Control is the only key held (for the shortcut card).
     var onControlAlone: ((Bool) -> Void)?
     private var controlAlone = false
-    private var displayObserver: NSObjectProtocol?
+    /// While the keystroke display is off, this listens to the modifier keys
+    /// alone so the hold-⌃ shortcut card still works.
+    private lazy var modifierTap = KeystrokeTap(modifiersOnly: true) { [weak self] input in
+        self?.handleModifiers(input)
+    }
+    /// Out of sight because of "hide all overlays". Not a setting: quitting
+    /// while hidden must not leave the feature switched off.
+    private(set) var hidden = false
+    private var displayObservers: [NSObjectProtocol] = []
+    /// While the Check & Test demo plays, held keys are made up and must not
+    /// be compared with the real keyboard.
+    private var demoEndsAt: TimeInterval = 0
 
     init(store: KeystrokeSettingsStore = KeystrokeSettingsStore()) {
         self.store = store
@@ -39,12 +52,15 @@ final class KeystrokeController: NSObject, NSMenuItemValidation {
         self.tap = KeystrokeTap { [weak self] input in
             self?.handle(input)
         }
-        displayObserver = NotificationCenter.default.addObserver(
-            forName: PresentationDisplay.didChange, object: nil, queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self, self.panel != nil, let screen = PresentationDisplay.screen() else { return }
-                self.moveToScreen(screen)
+        self.tap?.onInterrupted = { [weak self] in self?.releaseStuckInput(heldFor: 0) }
+        // A projector plugged in or a new resolution moves everything, so the
+        // rings and pills are placed again on the screen as it is now.
+        displayObservers = [PresentationDisplay.didChange, NSApplication.didChangeScreenParametersNotification].map { name in
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, self.panel != nil, let screen = PresentationDisplay.screen() else { return }
+                    self.moveToScreen(screen)
+                }
             }
         }
     }
@@ -57,24 +73,49 @@ final class KeystrokeController: NSObject, NSMenuItemValidation {
             // on top of it (and the first-launch Settings window) is noise.
             activate(promptForPermission: true, showHint: false)
         }
+        updateModifierTap()
         // If Input Monitoring is granted while TeachLens is running, start
         // listening without requiring the menu toggle.
         let retry = Timer(timeInterval: 3, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self, self.settings.enabled, !self.isActive, InputMonitoringPermission.isGranted else { return }
-                self.activate(promptForPermission: false, showHint: false)
+                guard let self, !self.isActive else { return }
+                let wanted = self.settings.enabled && !self.hidden
+                guard wanted || !self.modifierTap.isRunning, InputMonitoringPermission.isGranted else { return }
+                if wanted {
+                    self.activate(promptForPermission: false, showHint: false)
+                } else {
+                    self.updateModifierTap()
+                }
             }
         }
+        retry.tolerance = 1
         RunLoop.main.add(retry, forMode: .common)
         permissionRetryTimer = retry
     }
 
     func stop() {
         deactivate()
+        modifierTap.stop()
     }
 
     @objc func toggle() {
-        update { $0.enabled.toggle() }
+        if hidden, settings.enabled {
+            setHidden(false)
+        } else {
+            update { $0.enabled.toggle() }
+        }
+    }
+
+    /// Takes the keystrokes off the screen and back without touching the setting.
+    func setHidden(_ value: Bool) {
+        guard value != hidden else { return }
+        hidden = value
+        guard settings.enabled else { return }
+        if value {
+            deactivate()
+        } else {
+            activate(promptForPermission: false)
+        }
     }
 
     /// The overlay's observable state, for the Settings pane.
@@ -90,6 +131,7 @@ final class KeystrokeController: NSObject, NSMenuItemValidation {
         publish()
         if old.enabled != settings.enabled {
             if settings.enabled {
+                hidden = false
                 didShowPermissionHint = false
                 activate(promptForPermission: true)
             } else {
@@ -112,8 +154,10 @@ final class KeystrokeController: NSObject, NSMenuItemValidation {
             if showHint { showPermissionHintOnce() }
             return
         }
+        updateModifierTap()
         ensurePanel()
-        startTimer()
+        updateTimer()
+        TeachingState.changed()
     }
 
     private func deactivate() {
@@ -121,9 +165,26 @@ final class KeystrokeController: NSObject, NSMenuItemValidation {
         timer?.invalidate()
         timer = nil
         engine.reset()
+        setControlAlone(false)
         model.groups = []
-        model.ripples = []
+        clicks?.clear()
         panel?.orderOut(nil)
+        updateModifierTap()
+        TeachingState.changed()
+    }
+
+    /// Runs the modifier listener only while the full one is off.
+    private func updateModifierTap() {
+        if isActive {
+            modifierTap.stop()
+        } else if InputMonitoringPermission.isGranted {
+            modifierTap.start()
+        }
+    }
+
+    private func handleModifiers(_ input: KeystrokeInput) {
+        guard !isActive, let flags = input.flags else { return }
+        setControlAlone(KeyCodeMap.modifiers(in: flags) == [KeyName.controlLeft])
     }
 
     private func showPermissionHintOnce() {
@@ -167,7 +228,8 @@ final class KeystrokeController: NSObject, NSMenuItemValidation {
     /// HUD can be checked and screenshotted on any Mac.
     func playDemo() {
         ensurePanel()
-        startTimer()
+        demoEndsAt = Self.now() + (Self.demoSequence.last?.0 ?? 0) + 0.5
+        updateTimer()
         let mouse = NSEvent.mouseLocation
         let primaryHeight = NSScreen.screens.first?.frame.maxY ?? 0
         let x = Double(mouse.x), y = Double(primaryHeight - mouse.y)
@@ -193,32 +255,55 @@ final class KeystrokeController: NSObject, NSMenuItemValidation {
             }
             let next = index + 1 < demoSequence.count ? demoSequence[index + 1].0 : .infinity
             if next - step.0 > 0.5, let group = engine.groups.last {
-                shown.append(KeystrokeDisplayGroup.make(from: group, index: shown.count))
+                shown.append(KeystrokeDisplayGroup.make(from: group))
             }
         }
         return shown
     }
 
-    private func startTimer() {
-        guard timer == nil else { return }
-        let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
+    /// Ticks ten times a second while something is held or shown, and twice a
+    /// second otherwise (only to notice password fields).
+    private func updateTimer() {
+        let busy = !engine.groups.isEmpty || !engine.pressedKeys.isEmpty || !model.groups.isEmpty || clicks?.isPressing == true
+        if !busy, !isActive, Self.now() >= demoEndsAt {
+            timer?.invalidate()
+            timer = nil
+            return
+        }
+        let interval: TimeInterval = busy ? 0.1 : 0.5
+        if let timer, timer.isValid, timer.timeInterval == interval { return }
+        timer?.invalidate()
+        let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.tick()
             }
         }
+        timer.tolerance = busy ? 0.01 : 0.1
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
     }
 
     private func tick() {
         updateSecureInputPause()
-        if pausedForSecureInput { return }
-        engine.tick(at: Self.now())
-        // Nothing held or shown: skip the work entirely (the common idle case).
-        if engine.groups.isEmpty && model.groups.isEmpty { return }
-        // Visibility also changes without the groups changing (a held modifier
-        // crossing its show delay), so always re-check; publish() skips no-ops.
-        publish()
+        releaseStuckInput()
+        updateControlAlone()
+        if !pausedForSecureInput {
+            engine.tick(at: Self.now())
+            // Visibility also changes without the groups changing (a held modifier
+            // crossing its show delay), so always re-check; publish() skips no-ops.
+            if !engine.groups.isEmpty || !model.groups.isEmpty { publish() }
+        }
+        updateTimer()
+    }
+
+    /// Compares what the engine thinks is held with the real keyboard and
+    /// mouse, and lets go of anything whose release was missed.
+    private func releaseStuckInput(heldFor minimum: TimeInterval = 0.5) {
+        guard Self.now() >= demoEndsAt else { return }
+        let buttons = NSEvent.pressedMouseButtons
+        if buttons == 0 { clicks?.releaseAll(heldFor: minimum) }
+        guard !engine.pressedKeys.isEmpty else { return }
+        engine.releaseStuckKeys(at: Self.now(), heldFor: minimum) { KeyCodeMap.isHeld($0, mouseButtons: buttons) }
     }
 
     private static func now() -> TimeInterval {
@@ -245,58 +330,113 @@ final class KeystrokeController: NSObject, NSMenuItemValidation {
     }
 
     private func handle(_ input: KeystrokeInput) {
-        if pausedForSecureInput { return }
+        // Clicks give no password away, so their rings keep working while a
+        // password field pauses the pills.
+        showClick(input)
+        if case .keyDown = input.kind { updateSecureInputPause() }
+        if !pausedForSecureInput { showKeys(input) }
+        updateTimer()
+    }
+
+    private func showKeys(_ input: KeystrokeInput) {
         let now = Self.now()
+        let heldBefore = engine.pressedKeys
         switch input.kind {
         case .keyDown(let name):
             followPointer(x: input.x, y: input.y)
+            // A modifier's own press already says which side it is.
+            if !KeyName.modifiers.contains(name) { syncModifiers(input, at: now) }
             engine.keyDown(name, at: now)
         case .keyUp(let name):
             engine.keyUp(name, at: now)
         case .mouseDown(let button):
-            followPointer(x: input.x, y: input.y)
+            syncModifiers(input, at: now)
             engine.mouseDown(button, x: input.x, y: input.y, at: now)
-            if settings.showClickRipples {
-                addRipple(x: input.x, y: input.y, secondary: button != KeyName.mouseLeft)
-            }
         case .mouseUp(let button):
             engine.mouseUp(button, at: now)
         case .mouseDragged:
+            // Sent up to a thousand times a second; only the moment a press
+            // turns into a drag changes anything.
+            let wasDragging = engine.dragging
             engine.mouseMoved(x: input.x, y: input.y, at: now)
+            if engine.dragging == wasDragging { return }
         case .scroll(let deltaY):
+            syncModifiers(input, at: now)
             engine.scroll(deltaY: deltaY, at: now)
+            if engine.pressedKeys == heldBefore { return }
         }
-        let pressed = engine.pressedKeys
-        let alone = pressed.count == 1 && (pressed[0] == KeyName.controlLeft || pressed[0] == KeyName.controlRight)
-        if alone != controlAlone {
-            controlAlone = alone
-            onControlAlone?(alone)
-        }
+        updateControlAlone()
         publish()
     }
 
+    /// Tells the shortcut card when ⌃ is held by itself, and when it no longer is.
+    private func updateControlAlone() {
+        guard isActive else { return }
+        let pressed = engine.pressedKeys
+        setControlAlone(pressed.count == 1 && (pressed[0] == KeyName.controlLeft || pressed[0] == KeyName.controlRight))
+    }
+
+    private func setControlAlone(_ alone: Bool) {
+        guard alone != controlAlone else { return }
+        controlAlone = alone
+        onControlAlone?(alone)
+    }
+
+    private func syncModifiers(_ input: KeystrokeInput, at now: TimeInterval) {
+        guard let flags = input.flags, now >= demoEndsAt else { return }
+        engine.syncModifiers(KeyCodeMap.modifiers(in: flags), at: now)
+    }
+
     private func publish() {
-        let all = engine.groups
         let custom = settings.customShortcuts
-        let groups = engine.visibleGroups(at: Self.now()).map { group in
-            KeystrokeDisplayGroup.make(from: group, index: all.firstIndex(of: group) ?? 0, custom: custom)
-        }
+        let groups = engine.visibleGroups(at: Self.now()).map { KeystrokeDisplayGroup.make(from: $0, custom: custom) }
         if groups != model.groups {
             model.groups = groups
         }
     }
 
-    private func addRipple(x: Double, y: Double, secondary: Bool) {
-        // With a fixed shared screen, clicks on the other display are not shown.
-        guard panel != nil, screenFrame.contains(CGPoint(x: x, y: y)) else { return }
-        let local = CGPoint(x: x - screenFrame.minX, y: y - screenFrame.minY)
-        let ripple = ClickRipple(point: local, isSecondary: secondary)
-        model.ripples.append(ripple)
-        let id = ripple.id
-        Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 600_000_000)
-            self?.model.ripples.removeAll { $0.id == id }
+    // MARK: Clicks
+
+    private enum ClickTarget { case ordinary, canvas, tool }
+
+    private func showClick(_ input: KeystrokeInput) {
+        switch input.kind {
+        case .mouseDown(let button):
+            followPointer(x: input.x, y: input.y)
+            // With a fixed shared screen, clicks on the other display are not shown.
+            guard settings.showClickRipples, let clicks, screenFrame.contains(CGPoint(x: input.x, y: input.y)) else { return }
+            let target = Self.clickTarget(x: input.x, y: input.y)
+            if target == .tool { return }
+            clicks.press(button, at: panelPoint(input),
+                         color: button == KeyName.mouseLeft ? ClickEffectView.primaryColor : ClickEffectView.secondaryColor,
+                         scale: CGFloat(min(max(settings.scale, 0.8), 2)), followsPointer: target == .ordinary)
+        case .mouseDragged:
+            guard let clicks, clicks.isPressing else { return }
+            followPointer(x: input.x, y: input.y)
+            clicks.move(to: panelPoint(input))
+        case .mouseUp(let button):
+            clicks?.release(button)
+        case .keyDown, .keyUp, .scroll:
+            break
         }
+    }
+
+    /// An event's position in the panel (bottom-left origin).
+    private func panelPoint(_ input: KeystrokeInput) -> CGPoint {
+        CGPoint(x: input.x - screenFrame.minX, y: screenFrame.maxY - input.y)
+    }
+
+    /// What a click lands on. TeachLens's own tools (the floating toolbar, the
+    /// draw and zoom overlays, region selection) get no ring: the
+    /// toolbar is not part of the lesson, and a ring around the pen would hide the stroke.
+    private static func clickTarget(x: Double, y: Double) -> ClickTarget {
+        let primaryHeight = NSScreen.screens.first?.frame.maxY ?? 0
+        let point = NSPoint(x: x, y: primaryHeight - y)
+        let number = NSWindow.windowNumber(at: point, belowWindowWithWindowNumber: 0)
+        guard let window = NSApp.window(withWindowNumber: number) else { return .ordinary }
+        if window.sharingType == .none || window.level.rawValue >= NSWindow.Level.screenSaver.rawValue { return .tool }
+        let hit = window.contentView?.hitTest(window.convertPoint(fromScreen: point))
+        return hit is WhiteboardCanvasView ? .canvas : .ordinary
     }
 
     // MARK: Panel
@@ -309,10 +449,10 @@ final class KeystrokeController: NSObject, NSMenuItemValidation {
     }
 
     private func followPointer(x: Double, y: Double) {
-        // A chosen presentation display keeps the HUD where students look.
-        if PresentationDisplay.fixedScreen != nil { return }
         let point = CGPoint(x: x, y: y)
         if screenFrame.contains(point), panel != nil { return }
+        // A chosen presentation display keeps the HUD where students look.
+        if PresentationDisplay.fixedScreen != nil { return }
         guard let screen = NSScreen.screens.first(where: { Self.cgFrame(of: $0).contains(point) })
                 ?? NSScreen.main else { return }
         moveToScreen(screen)
@@ -335,9 +475,18 @@ final class KeystrokeController: NSObject, NSMenuItemValidation {
             panel.level = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 2)
             panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
             panel.animationBehavior = .none
-            let hosting = NSHostingView(rootView: KeystrokeHUDView(model: model))
-            hosting.autoresizingMask = [.width, .height]
-            panel.contentView = hosting
+            // The pills (SwiftUI) and the click rings (Core Animation) share the
+            // panel but not a view, so neither waits for the other.
+            let content = NSView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+            let clicks = ClickEffectView(frame: content.bounds)
+            let pills = NSHostingView(rootView: KeystrokeHUDView(model: model))
+            for view: NSView in [pills, clicks] as [NSView] {
+                view.frame = content.bounds
+                view.autoresizingMask = [.width, .height]
+                content.addSubview(view)
+            }
+            panel.contentView = content
+            self.clicks = clicks
             self.panel = panel
         }
         if let screen = PresentationDisplay.screen() {
@@ -350,51 +499,6 @@ final class KeystrokeController: NSObject, NSMenuItemValidation {
         screenFrame = Self.cgFrame(of: screen)
         panel?.setFrame(screen.frame, display: true)
         panel?.orderFrontRegardless()
-    }
-
-    // MARK: Capture coordination
-
-    /// The HUD window, to keep it out of zoom source captures.
-    var windowNumberForCaptureExclusion: Int? {
-        guard let panel, panel.isVisible else { return nil }
-        return panel.windowNumber
-    }
-
-    private var cachedRecordingFrame: KeystrokeRecordingFrame?
-    private var cachedRecordingKey: (groups: [KeystrokeDisplayGroup], settings: KeystrokeSettings, screen: CGRect)?
-
-    /// Renders the current combinations for recordings made while a zoom or
-    /// draw overlay is up. Rendered with the opaque style (glass cannot be
-    /// rasterized off-screen) and cached until the combinations change.
-    func recordingFrame() -> KeystrokeRecordingFrame? {
-        guard isActive, let panel, !model.groups.isEmpty else { return nil }
-        let screen = panel.frame
-        if let key = cachedRecordingKey, key.groups == model.groups, key.settings == settings, key.screen == screen {
-            return cachedRecordingFrame
-        }
-        let s = CGFloat(min(max(settings.scale, 0.5), 3))
-        let view = KeystrokeStackView(groups: model.groups, position: settings.position, scale: s, glass: .solid,
-                                      showWindows: settings.windowsEquivalent, primary: settings.primaryPlatform)
-            .padding(16 * s)
-        let renderer = ImageRenderer(content: view)
-        renderer.scale = panel.backingScaleFactor
-        guard let image = renderer.cgImage else { return nil }
-        let size = CGSize(
-            width: CGFloat(image.width) / renderer.scale,
-            height: CGFloat(image.height) / renderer.scale
-        )
-        let margin = CGFloat(settings.margin) - 16 * s
-        let x: CGFloat
-        switch settings.position {
-        case .bottomLeft, .topLeft: x = screen.minX + margin
-        case .bottomCenter, .topCenter: x = screen.midX - size.width / 2
-        case .bottomRight, .topRight: x = screen.maxX - margin - size.width
-        }
-        let y = settings.position.isTop ? screen.maxY - margin - size.height : screen.minY + margin
-        let frame = KeystrokeRecordingFrame(image: image, frame: CGRect(origin: CGPoint(x: x, y: y), size: size))
-        cachedRecordingFrame = frame
-        cachedRecordingKey = (model.groups, settings, screen)
-        return frame
     }
 
     // MARK: Menu

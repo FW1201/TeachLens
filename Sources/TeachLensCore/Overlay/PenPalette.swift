@@ -1,0 +1,186 @@
+import AppKit
+import SwiftUI
+
+/// The small tool strip at the left edge while drawing on the screen, for
+/// teachers who don't know the letter keys (R, L, E …) by heart. It is a window
+/// of its own, so its buttons never leave ink, and it is left out of recordings.
+@MainActor
+final class PenPalette {
+    enum Action {
+        case tool(AnnotationTool)
+        case color(AnnotationColor)
+        case undo, clear, leave
+    }
+
+    static let preference = "penPaletteEnabled"
+    static var isEnabled: Bool { UserDefaults.standard.object(forKey: preference) as? Bool ?? true }
+
+    static let tools: [AnnotationTool] = [.pen, .highlighter, .line, .arrow, .rectangle, .ellipse, .text]
+    static let colors: [AnnotationColor] = [.red, .blue, .green, .yellow, .white, .black]
+
+    /// The real pointer has to show while it is on the strip.
+    var onPointerInside: ((Bool) -> Void)?
+    var onAction: ((Action) -> Void)?
+
+    private let model = PenPaletteModel()
+    private var panel: NSPanel?
+
+    func show(on screen: CGRect, tool: AnnotationTool, color: AnnotationColor, stroking: Bool) {
+        if model.tool != tool { model.tool = tool }
+        if model.color != color { model.color = color }
+        if model.stroking != stroking { model.stroking = stroking }
+        if let panel, panel.isVisible { return }
+        let panel = self.panel ?? makePanel()
+        self.panel = panel
+        panel.contentView?.layoutSubtreeIfNeeded()
+        let size = panel.contentView?.fittingSize ?? NSSize(width: 60, height: 440)
+        panel.setFrame(CGRect(x: screen.minX + 8, y: screen.midY - size.height / 2, width: size.width, height: size.height),
+                       display: true)
+        panel.orderFrontRegardless()
+    }
+
+    func hide() {
+        guard let panel, panel.isVisible else { return }
+        panel.orderOut(nil)
+        onPointerInside?(false)
+    }
+
+    private func makePanel() -> NSPanel {
+        let panel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
+                            backing: .buffered, defer: false)
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = false
+        panel.level = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 1)
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+        panel.isReleasedWhenClosed = false
+        panel.hidesOnDeactivate = false
+        panel.animationBehavior = .none
+        TeacherWindows.register(panel)
+        let view = FirstClickHostingView(rootView: PenPaletteView(model: model) { [weak self] in self?.onAction?($0) })
+        let container = PointerAreaView(content: view)
+        container.onPointerInside = { [weak self] in self?.onPointerInside?($0) }
+        panel.contentView = container
+        return panel
+    }
+}
+
+@MainActor
+private final class PenPaletteModel: ObservableObject {
+    @Published var tool: AnnotationTool = .pen
+    @Published var color: AnnotationColor = .red
+    @Published var stroking = false
+}
+
+/// Reports the pointer coming and going even though its window is never key.
+@MainActor
+private final class PointerAreaView: NSView {
+    var onPointerInside: ((Bool) -> Void)?
+
+    init(content: NSView) {
+        super.init(frame: .zero)
+        content.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(content)
+        NSLayoutConstraint.activate([
+            content.leadingAnchor.constraint(equalTo: leadingAnchor),
+            content.trailingAnchor.constraint(equalTo: trailingAnchor),
+            content.topAnchor.constraint(equalTo: topAnchor),
+            content.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                                       owner: self, userInfo: nil))
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        NSCursor.arrow.set()
+        onPointerInside?(true)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        onPointerInside?(false)
+    }
+}
+
+private struct PenPaletteView: View {
+    @ObservedObject var model: PenPaletteModel
+    let run: (PenPalette.Action) -> Void
+
+    var body: some View {
+        VStack(spacing: 4) {
+            ForEach(Array(PenPalette.tools.enumerated()), id: \.offset) { _, tool in
+                button(tool.symbol, tool.help, isOn: model.tool == tool) { run(.tool(tool)) }
+            }
+            ChromeDivider(vertical: false)
+            LazyVGrid(columns: [GridItem(.fixed(18), spacing: 5), GridItem(.fixed(18))], spacing: 5) {
+                ForEach(PenPalette.colors, id: \.self) { color in swatch(color) }
+            }
+            .frame(width: 41)
+            ChromeDivider(vertical: false)
+            button("arrow.uturn.backward", L10n.t("Undo (⌘Z)", "復原（⌘Z）")) { run(.undo) }
+            button("trash", L10n.t("Clear all (E) — Undo brings it back", "全部清除（E），按復原可救回")) { run(.clear) }
+            button("xmark", L10n.t("Leave (Esc)", "離開（Esc）")) { run(.leave) }
+        }
+        .padding(.vertical, 10)
+        .padding(.horizontal, 7)
+        .chromeSurface(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .padding(8)
+        // Out of the way while a stroke is being drawn.
+        .opacity(model.stroking ? 0.25 : 1)
+        .animation(.easeOut(duration: 0.15), value: model.stroking)
+    }
+
+    private func button(_ symbol: String, _ help: String, isOn: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) { Image(systemName: symbol) }
+            .buttonStyle(ChromeIconButtonStyle(isOn: isOn))
+            .help(help)
+            .accessibilityLabel(help)
+            .accessibilityAddTraits(isOn ? .isSelected : [])
+    }
+
+    private func swatch(_ color: AnnotationColor) -> some View {
+        let isOn = model.color == color
+        return Button { run(.color(color)) } label: {
+            Circle()
+                .fill(Color(nsColor: color.nsColor))
+                .overlay(Circle().strokeBorder(Color.primary.opacity(0.25), lineWidth: 1))
+                .padding(isOn ? 3 : 0)
+                .overlay { if isOn { Circle().strokeBorder(Color.accentColor, lineWidth: 2) } }
+                .frame(width: 18, height: 18)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .help(color.displayName)
+        .accessibilityLabel(color.displayName)
+        .accessibilityAddTraits(isOn ? .isSelected : [])
+    }
+}
+
+private extension AnnotationTool {
+    var symbol: String {
+        switch self {
+        case .pen: "pencil.tip"
+        case .highlighter: "highlighter"
+        case .line: "line.diagonal"
+        case .arrow: "arrow.up.right"
+        case .rectangle: "rectangle"
+        case .ellipse: "circle"
+        case .text: "textformat"
+        }
+    }
+
+    var help: String {
+        switch self {
+        case .pen: L10n.t("Pen (F)", "畫筆（F）")
+        case .highlighter: L10n.t("Highlighter (H)", "螢光筆（H）")
+        case .line: L10n.t("Line (L, or hold ⇧)", "直線（L，或按住 ⇧）")
+        case .arrow: L10n.t("Arrow (A, or hold ⌃⇧)", "箭頭（A，或按住 ⌃⇧）")
+        case .rectangle: L10n.t("Box (hold ⌃)", "方框（或按住 ⌃）")
+        case .ellipse: L10n.t("Ellipse (hold Tab)", "圓形（或按住 Tab）")
+        case .text: L10n.t("Text (T)", "文字（T）")
+        }
+    }
+}

@@ -52,7 +52,6 @@ struct KeystrokeDisplayGroup: Identifiable, Equatable {
 
     static func make(
         from group: KeystrokeGroup,
-        index: Int,
         custom: [CustomShortcut] = []
     ) -> KeystrokeDisplayGroup {
         let ordered = KeyName.displayOrder(group.keys.map(\.name))
@@ -85,7 +84,7 @@ struct KeystrokeDisplayGroup: Identifiable, Equatable {
         let lastCount = group.keys.last?.pressedCount ?? 1
         let names = group.keys.map(\.name)
         var result = KeystrokeDisplayGroup(
-            id: "\(index)-\(group.createdAt)",
+            id: String(group.id),
             modifierGlyphs: glyphs,
             chips: chips,
             count: lastCount,
@@ -101,17 +100,9 @@ struct KeystrokeDisplayGroup: Identifiable, Equatable {
     }
 }
 
-struct ClickRipple: Identifiable, Equatable {
-    var id = UUID()
-    /// Position in the overlay's own coordinates (top-left origin).
-    var point: CGPoint
-    var isSecondary: Bool
-}
-
 @MainActor
 final class KeystrokeOverlayModel: ObservableObject {
     @Published var groups: [KeystrokeDisplayGroup] = []
-    @Published var ripples: [ClickRipple] = []
     @Published var settings: KeystrokeSettings
 
     init(settings: KeystrokeSettings) {
@@ -126,22 +117,14 @@ struct KeystrokeHUDView: View {
     var body: some View {
         let settings = model.settings
         let s = CGFloat(min(max(settings.scale, 0.5), 3))
-        ZStack {
-            ZStack(alignment: Self.frameAlignment(settings.position)) {
-                Color.clear
-                KeystrokeGlassContainer(glass: settings.glass, spacing: 8 * s) {
-                    KeystrokeStackView(groups: model.groups, position: settings.position, scale: s, glass: settings.glass,
-                                       showWindows: settings.windowsEquivalent, primary: settings.primaryPlatform)
-                }
-                .padding(CGFloat(settings.margin))
-                .padding(.bottom, CGFloat(settings.meetingInset))
+        ZStack(alignment: Self.frameAlignment(settings.position)) {
+            Color.clear
+            KeystrokeGlassContainer(glass: settings.glass, spacing: 8 * s) {
+                KeystrokeStackView(groups: model.groups, position: settings.position, scale: s, glass: settings.glass,
+                                   showWindows: settings.windowsEquivalent, primary: settings.primaryPlatform)
             }
-            ZStack(alignment: .topLeading) {
-                Color.clear
-                ForEach(model.ripples) { ripple in
-                    ClickRippleView(ripple: ripple)
-                }
-            }
+            .padding(CGFloat(settings.margin))
+            .padding(.bottom, CGFloat(settings.meetingInset))
         }
         .animation(reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.26, dampingFraction: 0.84),
                    value: model.groups)
@@ -212,13 +195,6 @@ struct KeystrokeStackView: View {
             }
         }
     }
-}
-
-/// The keystroke HUD as an image plus its on-screen frame (global AppKit
-/// coordinates, points), for compositing into recorded frames.
-struct KeystrokeRecordingFrame: @unchecked Sendable {
-    let image: CGImage
-    let frame: CGRect
 }
 
 /// A pill plus, when "Windows 對照" is on, the other system's shortcut under
@@ -416,28 +392,6 @@ struct KeystrokeGlassContainer<Content: View>: View {
         #else
         content()
         #endif
-    }
-}
-
-struct ClickRippleView: View {
-    let ripple: ClickRipple
-    @State private var expanded = false
-
-    var body: some View {
-        let color = ripple.isSecondary ? Color(red: 1.0, green: 0.62, blue: 0.04) : Color.white
-        Circle()
-            .strokeBorder(color, lineWidth: 3)
-            .background(Circle().fill(color.opacity(expanded ? 0 : 0.18)))
-            .frame(width: 46, height: 46)
-            .shadow(color: .black.opacity(0.35), radius: 3)
-            .scaleEffect(expanded ? 1.5 : 0.45)
-            .opacity(expanded ? 0 : 1)
-            .position(ripple.point)
-            .onAppear {
-                withAnimation(.easeOut(duration: 0.45)) {
-                    expanded = true
-                }
-            }
     }
 }
 

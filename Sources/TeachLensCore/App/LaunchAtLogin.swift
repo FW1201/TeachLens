@@ -53,6 +53,7 @@ private enum LaunchAtLoginError: LocalizedError {
     case requiresAppBundle
 
     var errorDescription: String? {
-        "Launch at login requires running TeachLens from TeachLens.app."
+        L10n.t("Launch at login works only when TeachLens runs from TeachLens.app.",
+               "要登入時自動啟動，請從 TeachLens.app 開啟 TeachLens。")
     }
 }

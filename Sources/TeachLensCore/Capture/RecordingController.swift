@@ -44,12 +44,19 @@ private final class RecordingEngine: @unchecked Sendable {
     private var lastVideoPresentationTime: CMTime?
     private var lastVideoDuration = recordingSyntheticFrameDuration
     private var finished = false
+    private var timeline = RecordingTimeline(startedAt: 0)
+    /// The newest picture that arrived during a pause. It opens the next part,
+    /// because a still screen sends no new picture when recording resumes.
+    private var heldFrame: SampleBufferBox?
 
     init(url: URL, width: Int, height: Int, systemAudio: Bool, microphone: Bool) throws {
         self.url = url
         self.width = width
         self.height = height
-        writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
+        writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+        // Writes the movie in pieces, so that after a crash everything but the
+        // last few seconds can still be played.
+        writer.movieFragmentInterval = CMTime(value: 10, timescale: 1)
 
         videoSettings = [
             AVVideoCodecKey: AVVideoCodecType.h264,
@@ -93,41 +100,42 @@ private final class RecordingEngine: @unchecked Sendable {
         }
     }
 
+    func pause(at time: CMTime) {
+        queue.async { self.timeline.pause(at: time.seconds) }
+    }
+
+    func resume(at time: CMTime) {
+        queue.async {
+            self.timeline.resume(at: time.seconds)
+            guard let held = self.heldFrame else { return }
+            self.heldFrame = nil
+            guard !self.finished, self.writer.status == .writing, let movieTime = self.movieTime(for: time),
+                  let sampleBuffer = self.retimedSampleBuffer(held.buffer, presentationTime: self.monotonic(movieTime)) else { return }
+            self.appendVideoOnQueue(sampleBuffer)
+        }
+    }
+
     func appendVideo(_ box: SampleBufferBox) {
         queue.async {
-            guard !self.finished, self.writer.status == .writing,
-                  let sampleBuffer = self.retimedVideoSampleBuffer(box.buffer) else { return }
-            self.appendVideoOnQueue(sampleBuffer)
-        }
-    }
-
-    func appendVideoImage(_ frame: RecordingImageFrame) {
-        queue.async {
             guard !self.finished, self.writer.status == .writing else { return }
-            let presentationTime = self.monotonicVideoPresentationTime(for: frame.presentationTime)
-            guard let sampleBuffer = self.makeSampleBuffer(from: frame.image, presentationTime: presentationTime, duration: frame.duration) else { return }
-            self.appendVideoOnQueue(sampleBuffer)
-        }
-    }
-
-    func appendVideoImageIfNeeded(_ frame: RecordingImageFrame) {
-        queue.async {
-            guard !self.hasVideoSample, !self.finished, self.writer.status == .writing else { return }
-            let presentationTime = self.monotonicVideoPresentationTime(for: frame.presentationTime)
-            guard let sampleBuffer = self.makeSampleBuffer(from: frame.image, presentationTime: presentationTime, duration: frame.duration) else { return }
+            guard let movieTime = self.movieTime(for: CMSampleBufferGetPresentationTimeStamp(box.buffer)) else {
+                self.heldFrame = box
+                return
+            }
+            guard let sampleBuffer = self.retimedSampleBuffer(box.buffer, presentationTime: self.monotonic(movieTime)) else { return }
             self.appendVideoOnQueue(sampleBuffer)
         }
     }
 
     func appendVideoImageAtEnd(_ frame: RecordingImageFrame) {
         queue.async {
-            guard !self.finished, self.writer.status == .writing else { return }
-            let presentationTime = self.monotonicVideoPresentationTime(for: frame.presentationTime)
-            guard let sampleBuffer = self.makeSampleBuffer(
-                from: frame.image,
-                presentationTime: presentationTime,
-                duration: frame.duration
-            ) else { return }
+            guard !self.finished, self.writer.status == .writing,
+                  let movieTime = self.movieTime(for: frame.presentationTime),
+                  let sampleBuffer = self.makeSampleBuffer(
+                    from: frame.image,
+                    presentationTime: self.monotonic(movieTime),
+                    duration: frame.duration
+                  ) else { return }
             self.appendVideoOnQueue(sampleBuffer)
         }
     }
@@ -136,7 +144,7 @@ private final class RecordingEngine: @unchecked Sendable {
         queue.async {
             guard !self.hasVideoSample, !self.finished, self.writer.status == .writing,
                   let image = self.makeBlackImage(),
-                  let sampleBuffer = self.makeSampleBuffer(from: image, presentationTime: self.monotonicVideoPresentationTime(for: presentationTime), duration: recordingSyntheticFrameDuration) else { return }
+                  let sampleBuffer = self.makeSampleBuffer(from: image, presentationTime: self.monotonic(self.movieTime(for: presentationTime) ?? .zero), duration: recordingSyntheticFrameDuration) else { return }
             self.appendVideoOnQueue(sampleBuffer)
         }
     }
@@ -217,13 +225,17 @@ private final class RecordingEngine: @unchecked Sendable {
         }
     }
 
-    private func normalizedPresentationTime(for sourceTime: CMTime) -> CMTime {
-        let validSourceTime = sourceTime.isValid && sourceTime.isNumeric ? sourceTime : (sourceStartTime ?? .zero)
+    /// Where something captured at `sourceTime` belongs in the movie: counted
+    /// from the first sample, without the pauses. Nil during a pause.
+    private func movieTime(for sourceTime: CMTime) -> CMTime? {
+        let time = sourceTime.isValid && sourceTime.isNumeric ? sourceTime : (sourceStartTime ?? .zero)
+        guard let offset = timeline.offset(at: time.seconds) else { return nil }
+        let shifted = offset > 0 ? CMTimeSubtract(time, CMTime(seconds: offset, preferredTimescale: 1_000_000_000)) : time
         guard let start = sourceStartTime else {
-            sourceStartTime = validSourceTime
+            sourceStartTime = shifted
             return .zero
         }
-        let relativeTime = CMTimeSubtract(validSourceTime, start)
+        let relativeTime = CMTimeSubtract(shifted, start)
         if relativeTime.isValid, relativeTime.isNumeric, CMTimeCompare(relativeTime, .zero) >= 0 {
             return relativeTime
         }
@@ -235,14 +247,10 @@ private final class RecordingEngine: @unchecked Sendable {
         return CMTimeAdd(lastVideoPresentationTime, lastVideoDuration)
     }
 
-    private func monotonicVideoPresentationTime(for sourceTime: CMTime) -> CMTime {
-        let normalizedTime = normalizedPresentationTime(for: sourceTime)
-        guard let lastVideoPresentationTime else { return normalizedTime }
-        return CMTimeCompare(normalizedTime, lastVideoPresentationTime) > 0 ? normalizedTime : nextVideoPresentationTime()
-    }
-
-    private func retimedVideoSampleBuffer(_ sampleBuffer: CMSampleBuffer) -> CMSampleBuffer? {
-        retimedSampleBuffer(sampleBuffer, presentationTime: monotonicVideoPresentationTime(for: CMSampleBufferGetPresentationTimeStamp(sampleBuffer)))
+    /// Pictures must move forward in time, whatever order they arrive in.
+    private func monotonic(_ movieTime: CMTime) -> CMTime {
+        guard let lastVideoPresentationTime else { return movieTime }
+        return CMTimeCompare(movieTime, lastVideoPresentationTime) > 0 ? movieTime : nextVideoPresentationTime()
     }
 
     private func retimedSampleBuffer(_ sampleBuffer: CMSampleBuffer, presentationTime: CMTime) -> CMSampleBuffer? {
@@ -266,7 +274,7 @@ private final class RecordingEngine: @unchecked Sendable {
     /// the writer timeline while preserving the capture API's timing layout.
     private func retimedAudioSampleBuffer(_ sampleBuffer: CMSampleBuffer) -> CMSampleBuffer? {
         let originalPresentation = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
-        let newPresentation = normalizedPresentationTime(for: originalPresentation)
+        guard let newPresentation = movieTime(for: originalPresentation) else { return nil }
         let offset = CMTimeSubtract(newPresentation, originalPresentation)
         guard offset.isValid, offset.isNumeric else { return nil }
 
@@ -493,7 +501,7 @@ private final class RecordingEngine: @unchecked Sendable {
     private func writeFallbackMovie(completion: @escaping @Sendable (URL?) -> Void) {
         try? FileManager.default.removeItem(at: url)
         do {
-            let fallbackWriter = try AVAssetWriter(outputURL: url, fileType: .mp4)
+            let fallbackWriter = try AVAssetWriter(outputURL: url, fileType: .mov)
             let input = AVAssetWriterInput(mediaType: .video, outputSettings: videoSettings)
             input.expectsMediaDataInRealTime = false
             guard fallbackWriter.canAdd(input), let image = makeBlackImage() else {
@@ -527,19 +535,9 @@ private final class RecordingEngine: @unchecked Sendable {
 /// Forwards ScreenCaptureKit video and system-audio buffers to the engine.
 private final class RecordingStreamOutput: NSObject, SCStreamOutput, @unchecked Sendable {
     private let engine: RecordingEngine
-    private let overlayFrameProvider: (@MainActor @Sendable () -> CGImage?)?
-    private let stateLock = NSLock()
-    private var overlayActive = false
-    private var overlayFramePending = false
-    private var lastOverlayProbeTime: CMTime?
-    private var lastOverlayFrameTime: CMTime?
 
-    private static let overlayFrameInterval = CMTime(value: 1, timescale: 10)
-    private static let inactiveOverlayProbeInterval = CMTime(value: 1, timescale: 4)
-
-    init(engine: RecordingEngine, overlayFrameProvider: (@MainActor @Sendable () -> CGImage?)?) {
+    init(engine: RecordingEngine) {
         self.engine = engine
-        self.overlayFrameProvider = overlayFrameProvider
     }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
@@ -551,13 +549,7 @@ private final class RecordingStreamOutput: NSObject, SCStreamOutput, @unchecked 
             guard let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
                   let statusRaw = attachments.first?[.status] as? Int,
                   statusRaw == SCFrameStatus.complete.rawValue else { return }
-            let box = SampleBufferBox(buffer: sampleBuffer)
-            guard let overlayFrameProvider else {
-                engine.appendVideo(box)
-                return
-            }
-            let presentationTime = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
-            handleScreenFrame(box, presentationTime: presentationTime, overlayFrameProvider: overlayFrameProvider)
+            engine.appendVideo(SampleBufferBox(buffer: sampleBuffer))
         case .audio:
             engine.appendSystemAudio(SampleBufferBox(buffer: sampleBuffer))
         default:
@@ -567,95 +559,6 @@ private final class RecordingStreamOutput: NSObject, SCStreamOutput, @unchecked 
                 engine.appendMicrophone(SampleBufferBox(buffer: sampleBuffer))
             }
         }
-    }
-
-    private func handleScreenFrame(
-        _ box: SampleBufferBox,
-        presentationTime: CMTime,
-        overlayFrameProvider: @escaping @MainActor @Sendable () -> CGImage?
-    ) {
-        stateLock.lock()
-        let isOverlayActive = overlayActive
-
-        if !isOverlayActive {
-            let shouldProbe = !overlayFramePending && shouldProbeInactiveOverlay(at: presentationTime)
-            if shouldProbe {
-                overlayFramePending = true
-                lastOverlayProbeTime = presentationTime
-            }
-            stateLock.unlock()
-
-            if shouldProbe {
-                Task { @MainActor in
-                    let image = overlayFrameProvider()
-                    self.finishOverlayFrame(image: image, fallback: box, presentationTime: presentationTime)
-                }
-            } else {
-                engine.appendVideo(box)
-            }
-            return
-        }
-
-        if overlayFramePending || shouldSkipOverlayFrame(at: presentationTime) {
-            stateLock.unlock()
-            return
-        }
-
-        overlayFramePending = true
-        stateLock.unlock()
-
-        Task { @MainActor in
-            let image = overlayFrameProvider()
-            self.finishOverlayFrame(image: image, fallback: box, presentationTime: presentationTime)
-        }
-    }
-
-    private func shouldProbeInactiveOverlay(at presentationTime: CMTime) -> Bool {
-        guard let lastOverlayProbeTime else { return true }
-        return CMTimeCompare(CMTimeSubtract(presentationTime, lastOverlayProbeTime), Self.inactiveOverlayProbeInterval) >= 0
-    }
-
-    private func shouldSkipOverlayFrame(at presentationTime: CMTime) -> Bool {
-        guard let lastOverlayFrameTime else { return false }
-        return CMTimeCompare(CMTimeSubtract(presentationTime, lastOverlayFrameTime), Self.overlayFrameInterval) < 0
-    }
-
-    private func finishOverlayFrame(image: CGImage?, fallback: SampleBufferBox, presentationTime: CMTime) {
-        if let image {
-            engine.appendVideoImage(RecordingImageFrame(image: image, presentationTime: presentationTime))
-        } else {
-            engine.appendVideo(fallback)
-        }
-
-        stateLock.lock()
-        overlayActive = image != nil
-        overlayFramePending = false
-        if image != nil {
-            lastOverlayFrameTime = presentationTime
-        }
-        stateLock.unlock()
-    }
-
-    func waitForPendingOverlayFrame() async {
-        guard overlayFrameProvider != nil else { return }
-        for _ in 0..<60 {
-            if !hasPendingOverlayFrame() { return }
-            await Task.yield()
-            try? await Task.sleep(nanoseconds: 10_000_000)
-        }
-    }
-
-    @MainActor
-    func appendFinalOverlayFrameIfNeeded(presentationTime: CMTime) {
-        guard let overlayFrameProvider, let image = overlayFrameProvider() else { return }
-        engine.appendVideoImageIfNeeded(RecordingImageFrame(image: image, presentationTime: presentationTime))
-    }
-
-    private func hasPendingOverlayFrame() -> Bool {
-        stateLock.lock()
-        let pending = overlayFramePending
-        stateLock.unlock()
-        return pending
     }
 }
 
@@ -680,6 +583,8 @@ private final class RecordingBorderView: NSView {
     /// The region being recorded in view points (top-left origin), or nil for
     /// the whole screen.
     var region: CGRect?
+    /// Grey while the recording is paused.
+    var paused = false { didSet { needsDisplay = true } }
 
     override var isFlipped: Bool { true }
 
@@ -688,7 +593,7 @@ private final class RecordingBorderView: NSView {
         let lineWidth: CGFloat = 6
         // Inset by half the line width so the full stroke stays on screen.
         let rect = (region ?? bounds).insetBy(dx: lineWidth / 2, dy: lineWidth / 2)
-        context.setStrokeColor(NSColor.systemOrange.cgColor)
+        context.setStrokeColor((paused ? NSColor.systemGray : .systemOrange).cgColor)
         context.setLineWidth(lineWidth)
         context.stroke(rect)
     }
@@ -705,6 +610,8 @@ final class RecordingController {
     private let settingsStore: SettingsStore
 
     private(set) var isRecording = false
+    private var timeline: RecordingTimeline?
+    private let vault = RecordingVault()
     private var isStartingRecording = false
     private var isStoppingRecording = false
     private var isFinalizingRecording = false
@@ -715,6 +622,7 @@ final class RecordingController {
 
     private var stream: SCStream?
     private var streamOutput: RecordingStreamOutput?
+    private var teacherWindows: TeacherWindowFilter? { didSet { if teacherWindows !== oldValue { oldValue?.stop() } } }
     private var micOutput: RecordingMicOutput?
     private var captureSession: AVCaptureSession?
     private var engine: RecordingEngine?
@@ -724,10 +632,8 @@ final class RecordingController {
     private let webcam: WebcamOverlayController
     private let sampleQueue = DispatchQueue(label: "com.teachlens.recorder.samples")
     private var clipEditor: VideoClipEditorController?
-    var overlayFrameProvider: (@MainActor @Sendable (CGRect?) -> CGImage?)?
-    /// Supplies the keystroke HUD so it is drawn into overlay-composited
-    /// frames (zoom/draw modes), where the screen itself is not captured.
-    var keystrokeFrameProvider: (@MainActor @Sendable () -> KeystrokeRecordingFrame?)?
+    /// Called when the recording pauses or goes on.
+    var onPauseChange: ((Bool) -> Void)?
 
     init(
         captureService: ScreenCaptureService,
@@ -755,8 +661,30 @@ final class RecordingController {
         }
     }
 
-    var webcamWindowNumberForScreenCaptureExclusion: Int? {
-        webcam.windowNumber
+    var isPaused: Bool { timeline?.isPaused ?? false }
+
+    /// The recorded length so far, without pauses; nil when not recording.
+    var elapsed: TimeInterval? { timeline?.elapsed(at: Self.captureClock.seconds) }
+
+    /// The clock ScreenCaptureKit stamps its pictures and sound with.
+    private static var captureClock: CMTime { CMClockGetTime(CMClockGetHostTimeClock()) }
+
+    func togglePause() {
+        guard isRecording, !isStoppingRecording, var timeline else {
+            NSSound.beep()
+            return
+        }
+        let now = Self.captureClock
+        if timeline.isPaused {
+            timeline.resume(at: now.seconds)
+            engine?.resume(at: now)
+        } else {
+            timeline.pause(at: now.seconds)
+            engine?.pause(at: now)
+        }
+        self.timeline = timeline
+        (borderWindow?.contentView as? RecordingBorderView)?.paused = timeline.isPaused
+        onPauseChange?(timeline.isPaused)
     }
 
     private func start(region: Bool) {
@@ -768,6 +696,13 @@ final class RecordingController {
             return
         }
 
+        if let free = vault.freeBytes(), free < 2_000_000_000 {
+            GlassToast.shared.show(
+                symbol: "externaldrive.badge.exclamationmark",
+                title: L10n.t("Disk space is low", "磁碟空間不足"),
+                message: L10n.t("Under 2 GB is free. A long recording may stop early.", "剩不到 2 GB，錄太長可能會中斷。"),
+                tint: .orange, duration: 5)
+        }
         isStartingRecording = true
 
         if region {
@@ -795,19 +730,18 @@ final class RecordingController {
         // (excluded from capture) before the stream filter is built.
         showBorder(display: display, region: sourceRect)
         // Show the webcam picture-in-picture overlay (if enabled), positioned
-        // inside the recorded area so it appears within the recording. When a
-        // TeachLens overlay is active, the webcam stays visually fixed and is
-        // composited into overlay frames instead of being captured as screen
-        // content.
+        // inside the recorded area so it appears within the recording.
         Task { @MainActor in
             do {
                 await self.webcam.start(settings: self.settingsStore.load(), area: self.recordedArea(display: display, region: sourceRect))
                 try await self.startStreaming(display: display, sourceRect: sourceRect)
                 self.isStartingRecording = false
                 self.isRecording = true
+                self.timeline = RecordingTimeline(startedAt: Self.captureClock.seconds)
                 self.onStateChange?(true)
             } catch {
                 self.isStartingRecording = false
+                if let url = self.engine?.url { try? FileManager.default.removeItem(at: url) }
                 self.cleanup()
                 self.presentError(error)
                 self.onStateChange?(false)
@@ -831,7 +765,7 @@ final class RecordingController {
         window.backgroundColor = .clear
         window.isOpaque = false
         window.ignoresMouseEvents = true
-        window.sharingType = .none
+        TeacherWindows.register(window)
         window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
         window.isReleasedWhenClosed = false
 
@@ -862,15 +796,15 @@ final class RecordingController {
 
     private func startStreaming(display: DisplayDescriptor, sourceRect: CGRect?) async throws {
         let settings = settingsStore.load()
-        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        let content = try await CaptureFilter.everyWindow()
         guard let scDisplay = content.displays.first(where: { $0.displayID == display.id }) else {
             throw ScreenCaptureError.displayNotFound
         }
 
         // Capture the whole display, including TeachLens's own zoom/draw overlays
         // so annotations made while recording are captured. The orange border
-        // is kept out of the recording via its window's `sharingType = .none`.
-        let filter = SCContentFilter(display: scDisplay, excludingWindows: [])
+        // and the teacher's toolbar are left out.
+        let filter = CaptureFilter.withoutTeacherWindows(content, display: scDisplay)
 
         let scale = display.scaleFactor
         let configuration = SCStreamConfiguration()
@@ -890,8 +824,7 @@ final class RecordingController {
         configuration.pixelFormat = kCVPixelFormatType_32BGRA
         configuration.sampleRate = 48_000
         configuration.channelCount = 2
-        let overlayFrameProvider = self.overlayFrameProvider
-        configuration.minimumFrameInterval = CMTime(value: 1, timescale: overlayFrameProvider == nil ? 60 : 30)
+        configuration.minimumFrameInterval = CMTime(value: 1, timescale: 30)
         configuration.queueDepth = 5
 
         let wantsSystemAudio = settings.recordSystemAudio
@@ -903,8 +836,7 @@ final class RecordingController {
         let wantsMic = settings.recordMicrophone
             && AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
 
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("TeachLens-\(UUID().uuidString).mp4")
+        let url = try vault.newFile(named: ImageExporter.suggestedName(), extension: "mov")
         let engine = try RecordingEngine(
             url: url,
             width: pixelWidth,
@@ -916,19 +848,7 @@ final class RecordingController {
         self.engine = engine
 
         let stream = SCStream(filter: filter, configuration: configuration, delegate: nil)
-        let output = RecordingStreamOutput(engine: engine, overlayFrameProvider: overlayFrameProvider.map { provider in
-            { @MainActor @Sendable in
-                guard let overlayImage = provider(sourceRect) else { return nil }
-                var image = overlayImage
-                if let webcamFrame = self.webcam.recordingSnapshot() {
-                    image = self.composite(webcamFrame, over: image, display: display, sourceRect: sourceRect)
-                }
-                if let keystrokes = self.keystrokeFrameProvider?() {
-                    image = Self.composite(keystrokes, over: image, display: display, sourceRect: sourceRect)
-                }
-                return image
-            }
-        })
+        let output = RecordingStreamOutput(engine: engine)
         try stream.addStreamOutput(output, type: .screen, sampleHandlerQueue: sampleQueue)
         if wantsSystemAudio {
             try stream.addStreamOutput(output, type: .audio, sampleHandlerQueue: sampleQueue)
@@ -941,92 +861,7 @@ final class RecordingController {
         }
 
         try await stream.startCapture()
-    }
-
-    /// Draws the keystroke HUD image at its on-screen frame (global AppKit
-    /// coordinates) into a recorded frame of `display`/`sourceRect`.
-    static func composite(_ keystrokes: KeystrokeRecordingFrame, over base: CGImage, display: DisplayDescriptor, sourceRect: CGRect?) -> CGImage {
-        let width = base.width
-        let height = base.height
-        let bitmapInfo = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
-        guard let context = CGContext(
-            data: nil,
-            width: width,
-            height: height,
-            bitsPerComponent: 8,
-            bytesPerRow: 0,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: bitmapInfo
-        ) else { return base }
-
-        let bounds = CGRect(x: 0, y: 0, width: width, height: height)
-        context.interpolationQuality = .high
-        context.draw(base, in: bounds)
-
-        let scale = CGFloat(width) / (sourceRect?.width ?? display.frame.width)
-        let source = sourceRect ?? CGRect(origin: .zero, size: display.frame.size)
-        let frame = keystrokes.frame
-        let x = (frame.minX - display.frame.minX - source.minX) * scale
-        let topY = (display.frame.maxY - frame.maxY - source.minY) * scale
-        let drawRect = CGRect(
-            x: x,
-            y: CGFloat(height) - topY - frame.height * scale,
-            width: frame.width * scale,
-            height: frame.height * scale
-        ).integral
-        guard drawRect.intersects(bounds) else { return base }
-        context.draw(keystrokes.image, in: drawRect)
-        return context.makeImage() ?? base
-    }
-
-    private func composite(_ webcamFrame: WebcamRecordingFrame, over overlayImage: CGImage, display: DisplayDescriptor, sourceRect: CGRect?) -> CGImage {
-        let width = overlayImage.width
-        let height = overlayImage.height
-        let bitmapInfo = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
-        guard let context = CGContext(
-            data: nil,
-            width: width,
-            height: height,
-            bitsPerComponent: 8,
-            bytesPerRow: 0,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: bitmapInfo
-        ) else { return overlayImage }
-
-        context.interpolationQuality = .high
-        context.draw(overlayImage, in: CGRect(x: 0, y: 0, width: width, height: height))
-
-        let scale = CGFloat(width) / (sourceRect?.width ?? display.frame.width)
-        let source = sourceRect ?? CGRect(origin: .zero, size: display.frame.size)
-        let frame = webcamFrame.frame
-        let x = (frame.minX - display.frame.minX - source.minX) * scale
-        let topY = (display.frame.maxY - frame.maxY - source.minY) * scale
-        let webcamWidth = frame.width * scale
-        let webcamHeight = frame.height * scale
-        let drawRect = CGRect(x: x, y: CGFloat(height) - topY - webcamHeight, width: webcamWidth, height: webcamHeight).integral
-        guard drawRect.intersects(CGRect(x: 0, y: 0, width: width, height: height)) else { return overlayImage }
-
-        context.saveGState()
-        let clipped = drawRect.intersection(CGRect(x: 0, y: 0, width: width, height: height))
-        let path = CGPath(roundedRect: clipped, cornerWidth: webcamFrame.cornerRadius * scale, cornerHeight: webcamFrame.cornerRadius * scale, transform: nil)
-        context.addPath(path)
-        context.clip()
-
-        let imageSize = CGSize(width: webcamFrame.image.width, height: webcamFrame.image.height)
-        let imageAspect = imageSize.width / imageSize.height
-        let rectAspect = drawRect.width / drawRect.height
-        var imageRect = drawRect
-        if imageAspect > rectAspect {
-            imageRect.size.width = drawRect.height * imageAspect
-            imageRect.origin.x = drawRect.midX - imageRect.width / 2
-        } else {
-            imageRect.size.height = drawRect.width / imageAspect
-            imageRect.origin.y = drawRect.midY - imageRect.height / 2
-        }
-        context.draw(webcamFrame.image, in: imageRect)
-        context.restoreGState()
-
-        return context.makeImage() ?? overlayImage
+        teacherWindows = TeacherWindowFilter(stream: stream, displayID: display.id)
     }
 
     private func setupMicrophone(device: AVCaptureDevice, engine: RecordingEngine, windNoiseRemoval: Bool) throws {
@@ -1057,33 +892,32 @@ final class RecordingController {
 
         let engine = self.engine
         let stream = self.stream
-        let streamOutput = self.streamOutput
         let recordingDisplay = self.recordingDisplay
         let recordingSourceRect = self.recordingSourceRect
         self.stream = nil
         self.streamOutput = nil
+        teacherWindows = nil
         self.recordingDisplay = nil
         self.recordingSourceRect = nil
 
         Task { @MainActor in
             try? await stream?.stopCapture()
-            await streamOutput?.waitForPendingOverlayFrame()
-            streamOutput?.appendFinalOverlayFrameIfNeeded(presentationTime: CMClockGetTime(CMClockGetHostTimeClock()))
             if let recordingDisplay,
                let image = try? await self.captureFallbackFrame(display: recordingDisplay, sourceRect: recordingSourceRect) {
-                engine?.appendVideoImageAtEnd(RecordingImageFrame(image: image, presentationTime: CMClockGetTime(CMClockGetHostTimeClock())))
+                engine?.appendVideoImageAtEnd(RecordingImageFrame(image: image, presentationTime: Self.captureClock))
             }
-            engine?.appendBlackVideoFrameIfNeeded(presentationTime: CMClockGetTime(CMClockGetHostTimeClock()))
+            engine?.appendBlackVideoFrameIfNeeded(presentationTime: Self.captureClock)
             self.webcam.stop()
             await engine?.waitForQueuedAppends()
             engine?.finish { url in
                 Task { @MainActor in
                     self.engine = nil
+                    self.timeline = nil
                     self.isRecording = false
                     self.isStoppingRecording = false
                     self.onStateChange?(false)
                     if let url {
-                        self.presentSave(tempURL: url)
+                        self.presentSave(recording: await Self.makeMP4(from: url))
                     } else {
                         self.isFinalizingRecording = false
                         self.presentError(ScreenCaptureError.recordingFailed)
@@ -1094,7 +928,7 @@ final class RecordingController {
     }
 
     private func captureFallbackFrame(display: DisplayDescriptor, sourceRect: CGRect?) async throws -> CGImage {
-        let frame = try await captureService.captureDisplay(display)
+        let frame = try await captureService.captureDisplay(display, overlays: true)
         guard let sourceRect else { return frame.image }
         let scale = display.scaleFactor
         let pixelRect = CGRect(
@@ -1106,60 +940,127 @@ final class RecordingController {
         return frame.image.cropping(to: pixelRect) ?? frame.image
     }
 
-    private func presentSave(tempURL: URL) {
+    /// Turns the crash-safe .mov into the .mp4 everyone can open, without
+    /// encoding it again. Returns the .mov when that fails.
+    private static func makeMP4(from movie: URL) async -> URL {
+        let target = RecordingVault.freeURL(in: movie.deletingLastPathComponent(),
+                                            name: movie.deletingPathExtension().lastPathComponent, extension: "mp4")
+        guard let session = AVAssetExportSession(asset: AVURLAsset(url: movie), presetName: AVAssetExportPresetPassthrough) else {
+            return movie
+        }
+        session.outputURL = target
+        session.outputFileType = .mp4
+        nonisolated(unsafe) let unsafeSession = session
+        let converted = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+            unsafeSession.exportAsynchronously {
+                continuation.resume(returning: unsafeSession.status == .completed)
+            }
+        }
+        try? FileManager.default.removeItem(at: converted ? movie : target)
+        return converted ? target : movie
+    }
+
+    private func presentSave(recording: URL) {
         // Dismiss any zoom overlay first so the editor isn't hidden behind it.
         onWillShowSaveDialog?()
         DispatchQueue.main.async { [weak self] in
-            self?.presentClipEditor(tempURL: tempURL)
+            self?.presentClipEditor(recording: recording)
         }
     }
 
-    private func presentClipEditor(tempURL: URL) {
-        // Show the clip editor (preview, trim, append) before saving, mirroring
-        // TeachLens on Windows. The editor exports an edited MP4, which we then
-        // move to the chosen destination. It opens as a normal window with a
-        // Dock tile, so the user can switch away and return to it as needed.
+    /// Shows the clip editor (preview, trim, append) before saving. It opens as
+    /// a normal window with a Dock tile, so the teacher can switch away and
+    /// return to it as needed.
+    private func presentClipEditor(recording: URL) {
         let editor = VideoClipEditorController()
         self.clipEditor = editor
-        editor.present(tempURL: tempURL, suggestedName: suggestedFilename(), onSave: { [weak self] editedURL in
+        editor.present(tempURL: recording, suggestedName: "\(ImageExporter.suggestedName()).mp4", onSave: { [weak self] editedURL in
             self?.clipEditor = nil
-            if editedURL != tempURL {
-                try? FileManager.default.removeItem(at: tempURL)
-            }
-            self?.savePanel(for: editedURL)
+            self?.save(editedURL, original: recording)
         }, onCancel: { [weak self] in
             self?.clipEditor = nil
-            self?.isFinalizingRecording = false
-            try? FileManager.default.removeItem(at: tempURL)
+            self?.decideUnsaved(recording, original: recording)
         })
     }
 
-    private func savePanel(for tempURL: URL) {
+    /// Asks where to save `video`. `original` is the untouched recording in the
+    /// vault; it goes away only once the video is safely in its place.
+    private func save(_ video: URL, original: URL) {
         let panel = NSSavePanel()
-        panel.nameFieldStringValue = suggestedFilename()
-        panel.allowedContentTypes = [.mpeg4Movie]
+        panel.nameFieldStringValue = "\(ImageExporter.suggestedName()).\(video.pathExtension)"
+        panel.allowedContentTypes = [video.pathExtension == "mov" ? .quickTimeMovie : .mpeg4Movie]
         panel.canCreateDirectories = true
         NSApp.activate(ignoringOtherApps: true)
 
-        if panel.runModal() == .OK, let destination = panel.url {
+        guard panel.runModal() == .OK, let destination = panel.url else {
+            decideUnsaved(video, original: original)
+            return
+        }
+        do {
             try? FileManager.default.removeItem(at: destination)
-            do {
-                try FileManager.default.moveItem(at: tempURL, to: destination)
-            } catch {
-                let alert = NSAlert(error: error)
-                alert.runModal()
+            try FileManager.default.moveItem(at: video, to: destination)
+        } catch {
+            NSAlert(error: error).runModal()
+            decideUnsaved(video, original: original)
+            return
+        }
+        if video != original { try? FileManager.default.removeItem(at: original) }
+        isFinalizingRecording = false
+        GlassToast.shared.show(
+            symbol: "checkmark.circle.fill", title: L10n.t("Recording saved", "錄影已儲存"),
+            message: destination.lastPathComponent, tint: .green,
+            action: GlassToast.Action(title: L10n.t("Show", "顯示")) {
+                NSWorkspace.shared.activateFileViewerSelecting([destination])
+            })
+    }
+
+    /// A recording is deleted only when the teacher says so.
+    private func decideUnsaved(_ video: URL, original: URL) {
+        let alert = NSAlert()
+        alert.messageText = L10n.t("This recording isn’t saved yet", "這段錄影還沒存檔")
+        alert.informativeText = L10n.t("Keep for later leaves it on this Mac so you can save it another time.",
+                                       "選「先保留」會留在這台 Mac，之後再存。")
+        alert.addButton(withTitle: L10n.t("Save…", "儲存…"))
+        alert.addButton(withTitle: L10n.t("Keep for Later", "先保留"))
+        alert.addButton(withTitle: L10n.t("Delete", "刪除")).hasDestructiveAction = true
+        NSApp.activate(ignoringOtherApps: true)
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            save(video, original: original)
+            return
+        case .alertThirdButtonReturn:
+            for url in Set([video, original]) { try? FileManager.default.removeItem(at: url) }
+        default:
+            var kept = original
+            if video != original {
+                let edited = RecordingVault.freeURL(in: vault.folder,
+                                                    name: original.deletingPathExtension().lastPathComponent
+                                                        + L10n.t(" edited", " 剪輯"), extension: video.pathExtension)
+                if (try? FileManager.default.moveItem(at: video, to: edited)) != nil { kept = edited }
             }
-        } else {
-            try? FileManager.default.removeItem(at: tempURL)
+            Self.announceKept([kept], title: L10n.t("Recording kept", "錄影已保留"))
         }
         isFinalizingRecording = false
     }
 
-    private func suggestedFilename() -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyy-MM-dd HHmmss"
-        return "TeachLens \(formatter.string(from: Date())).mp4"
+    /// Reminds the teacher of recordings that were never saved, for example
+    /// because TeachLens quit during a class.
+    func remindOfLeftovers() {
+        guard !isRecording, !isStartingRecording, !isFinalizingRecording else { return }
+        let files = vault.leftovers()
+        guard !files.isEmpty else { return }
+        Self.announceKept(files, title: L10n.t("\(files.count) unsaved recording(s)", "有 \(files.count) 段錄影還沒存檔"))
+    }
+
+    private static func announceKept(_ files: [URL], title: String) {
+        GlassToast.shared.show(
+            symbol: "film.stack", title: title,
+            message: L10n.t("Move them to your own folder when you like.", "可從 Finder 移到你要的資料夾。"),
+            tint: .orange,
+            action: GlassToast.Action(title: L10n.t("Show", "顯示")) {
+                NSWorkspace.shared.activateFileViewerSelecting(files)
+            },
+            duration: 8)
     }
 
     /// Opens an existing video file in the clip editor (trim, append, save),
@@ -1175,7 +1076,7 @@ final class RecordingController {
         guard open.runModal() == .OK, let url = open.url else { return }
         let editor = VideoClipEditorController()
         self.clipEditor = editor
-        editor.present(tempURL: url, suggestedName: suggestedFilename(), onSave: { [weak self] editedURL in
+        editor.present(tempURL: url, suggestedName: "\(ImageExporter.suggestedName()).mp4", onSave: { [weak self] editedURL in
             self?.clipEditor = nil
             self?.saveTrimmedClip(editedURL: editedURL, originalURL: url)
         }, onCancel: { [weak self] in
@@ -1198,7 +1099,7 @@ final class RecordingController {
     /// user's original source file.
     private func saveTrimmedClip(editedURL: URL, originalURL: URL) {
         let panel = NSSavePanel()
-        panel.nameFieldStringValue = suggestedFilename()
+        panel.nameFieldStringValue = "\(ImageExporter.suggestedName()).mp4"
         panel.allowedContentTypes = [.mpeg4Movie]
         panel.canCreateDirectories = true
         NSApp.activate(ignoringOtherApps: true)
@@ -1278,7 +1179,9 @@ final class RecordingController {
         micOutput = nil
         stream = nil
         streamOutput = nil
+        teacherWindows = nil
         engine = nil
+        timeline = nil
         recordingDisplay = nil
         recordingSourceRect = nil
         isFinalizingRecording = false

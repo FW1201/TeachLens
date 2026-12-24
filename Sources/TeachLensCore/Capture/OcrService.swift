@@ -1,55 +1,44 @@
-import AppKit
+import CoreGraphics
+import Foundation
 import Vision
 
-/// Recognizes text in a captured region using the Vision framework and copies
-/// it to the clipboard, mirroring TeachLens's OCR snip (Windows.Media.Ocr).
-@MainActor
+/// Reads the text and QR codes in a captured region with the Vision framework.
 enum OcrService {
-    /// Recognizes text in `image` and copies it to the general pasteboard as
-    /// plain text. Beeps when no text is found, matching TeachLens's behavior of
-    /// only updating the clipboard when recognition produced text.
-    static func recognizeAndCopy(_ image: CGImage) {
-        Task {
-            let text = await recognizeText(in: image)
-            if text.isEmpty {
-                NSSound.beep()
-                return
-            }
-            let pasteboard = NSPasteboard.general
-            pasteboard.clearContents()
-            pasteboard.setString(text, forType: .string)
-        }
+    static let joinLinesKey = "ocrJoinLines"
+
+    /// Whether recognised lines are put back into paragraphs.
+    static var joinsLines: Bool {
+        get { UserDefaults.standard.bool(forKey: joinLinesKey) }
+        set { UserDefaults.standard.set(newValue, forKey: joinLinesKey) }
     }
 
-    /// Runs Vision text recognition off the main actor and returns the
-    /// recognized text. Lines are joined with newlines, preserving reading
-    /// order top-to-bottom.
-    static func recognizeText(in image: CGImage) async -> String {
-        await withCheckedContinuation { (continuation: CheckedContinuation<String, Never>) in
-            // Vision work is CPU-bound; run it off the main thread.
+    /// The text in `image`, top to bottom, followed by what its QR codes say.
+    /// Empty when there is nothing to read. Runs off the main thread.
+    static func recognize(_ image: CGImage) async -> String {
+        let joinsLines = Self.joinsLines
+        // Vision reads Chinese well only when it is named, Traditional first;
+        // English is recognised along with it.
+        let languages = L10n.isChinese ? ["zh-Hant", "zh-Hans", "en-US"] : []
+        return await withCheckedContinuation { (continuation: CheckedContinuation<String, Never>) in
             DispatchQueue.global(qos: .userInitiated).async {
-                let request = VNRecognizeTextRequest()
-                request.recognitionLevel = .accurate
-                request.usesLanguageCorrection = true
-                // Use the user's preferred languages when supported so OCR
-                // matches the system locale, like TeachLens's user-profile engine.
-                if #available(macOS 13.0, *) {
-                    request.automaticallyDetectsLanguage = true
+                let text = VNRecognizeTextRequest()
+                text.recognitionLevel = .accurate
+                text.usesLanguageCorrection = true
+                if languages.isEmpty {
+                    text.automaticallyDetectsLanguage = true
+                } else {
+                    text.recognitionLanguages = languages
                 }
-
+                let codes = VNDetectBarcodesRequest()
                 let handler = VNImageRequestHandler(cgImage: image, options: [:])
-                do {
-                    try handler.perform([request])
-                } catch {
-                    continuation.resume(returning: "")
-                    return
-                }
+                // One failing must not lose what the other found.
+                try? handler.perform([text])
+                try? handler.perform([codes])
 
-                let observations = request.results ?? []
-                // Vision returns observations in reading order already; take the
-                // top candidate for each line.
-                let lines = observations.compactMap { $0.topCandidates(1).first?.string }
-                continuation.resume(returning: lines.joined(separator: "\n"))
+                var recognized = (text.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
+                if joinsLines { recognized = RecognizedText.joined(recognized) }
+                let payloads = (codes.results ?? []).compactMap(\.payloadStringValue)
+                continuation.resume(returning: ([recognized] + payloads).filter { !$0.isEmpty }.joined(separator: "\n"))
             }
         }
     }

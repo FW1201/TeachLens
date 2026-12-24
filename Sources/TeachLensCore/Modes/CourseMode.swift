@@ -151,7 +151,9 @@ final class CourseModeController: NSObject, NSMenuItemValidation {
     private let keystrokes: KeystrokeController
     private let spotlight: SpotlightController
     private(set) var customModes: [CourseMode]
-    private(set) var currentModeID: String?
+    private(set) var currentModeID: String? {
+        didSet { if currentModeID != oldValue { TeachingState.changed() } }
+    }
 
     /// Hooks for features owned elsewhere.
     var setCaptions: ((Bool) -> Void)?
@@ -212,6 +214,7 @@ final class CourseModeController: NSObject, NSMenuItemValidation {
     }
 
     func apply(_ mode: CourseMode, showToast: Bool = true) {
+        keystrokes.setHidden(false)
         keystrokes.update {
             $0.enabled = mode.keystrokes
             $0.filter = mode.keystrokeFilter

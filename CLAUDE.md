@@ -2,13 +2,15 @@
 
 Read [`AGENTS.md`](AGENTS.md) first: build commands, code map and conventions.
 
-## Status (2026-11-25)
+## Status (2026-12-24)
 
-- `VERSION` is **`1.3.0-beta.5`**: spotlight Esc/fade/toolbar layering and click-ripple fixes on top of
-  beta.4. beta.4 was the last round before a small external test. It fixed the
-  2026-11-25 QA findings (I-03 English menu values, Trim Video title, toolbar edge margin,
-  eye-marker spacing) and makes the app icon a rounded square everywhere (Dock, welcome
-  guide, DMG volume). `1.3.0-beta.3` is the previous pre-release (PR #11, `9037f4f`).
+- `VERSION` is **`1.3.0-beta.9`**. It contains the repair round (beta.6 to beta.8, never
+  released separately) and the owner-approved list A1–A12, B1–B7, C1–C5: safe recordings with
+  pause, capture card and history, text and QR recognition, saved texts, whiteboard paste, pen
+  palette, end-of-class save, class countdown controls. Latest release: beta.5.
+- Nothing after beta.5 has been tested on a Mac yet. Say so when reporting.
+- Next round (approved, not started): C6 whiteboard redo, ellipse, move, duplicate page;
+  C7 laser pointer and pen on the live screen.
 - Work branch: `claude/kind-wright-s320u2`, restarted from `main` after each merge.
   Open a draft PR for new work; merge only when the owner asks.
 - CI (`.github/workflows/build.yml`) builds on **macOS 26 only**. The macOS 15 job was dropped
@@ -29,11 +31,12 @@ Read [`AGENTS.md`](AGENTS.md) first: build commands, code map and conventions.
 ## Phase: polish
 
 The overall structure is frozen: no new panes, windows, modules or settings architecture
-changes. Only fixes, wording, spacing, icons and small behavior tweaks.
+changes. Only fixes, wording, spacing, icons and small behavior
+tweaks, plus additions the owner approved from a list.
 
 ## Next round
 
-1. The owner tests the beta.4 DMG by hand (Codex is no longer used). Plan:
+1. The owner tests each beta DMG by hand (Codex is no longer used). Plan:
    `docs/test-plans/1.3.0-beta.3-test-plan.md`; report:
    `docs/test-reports/2026-11-24-1.3.0-beta.3.md`.
 2. Fix what they report and update the report. Bump `VERSION` for the next pre-release;

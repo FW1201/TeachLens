@@ -97,6 +97,16 @@ enum KeyDisplayMap {
         return KeyDisplay(name.lowercased(), .other)
     }
 
+    /// Whether the key types a character on its own or with ⇧, which makes
+    /// "⇧A" typing rather than a shortcut.
+    static func typesText(_ name: String) -> Bool {
+        switch display(for: name).category {
+        case .letter, .digit, .punctuation: return true
+        case .numpad: return name != "KpReturn" && name != "KpClear"
+        default: return name == "Space"
+        }
+    }
+
     private static let digitSymbols: [String: String] = [
         "1": "!", "2": "@", "3": "#", "4": "$", "5": "%", "6": "^", "7": "&", "8": "*", "9": "(", "0": ")"
     ]

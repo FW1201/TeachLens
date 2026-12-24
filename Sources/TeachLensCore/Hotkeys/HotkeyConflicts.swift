@@ -1,29 +1,16 @@
 import AppKit
 import Carbon.HIToolbox
 
-/// Lists every global shortcut TeachLens registers (including the Shift /
-/// Option variants HotkeyService derives from a base shortcut) so a new
-/// shortcut can be checked against them.
+/// Every global shortcut TeachLens has, with what it does, including the Shift
+/// and Option variants derived from a base shortcut. HotkeyService registers
+/// exactly this list, and a new shortcut is checked against it.
 enum HotkeyConflicts {
     struct Shortcut: Equatable {
         var name: String
         var keyCode: Int
         var modifiers: UInt
+        var command: AppCommand
     }
-
-    /// The whiteboard shortcut is fixed at Control+Shift+W.
-    static let whiteboardKeyCode = kVK_ANSI_W
-    static let whiteboardModifiers: UInt = NSEvent.ModifierFlags.control.rawValue | NSEvent.ModifierFlags.shift.rawValue
-
-    /// Hide everything students can see (keystrokes, captions, spotlight):
-    /// Control+Option+Command+H. Press again to bring it back.
-    static let hideOverlaysKeyCode = kVK_ANSI_H
-    static let hideOverlaysModifiers: UInt = NSEvent.ModifierFlags.control.rawValue
-        | NSEvent.ModifierFlags.option.rawValue | NSEvent.ModifierFlags.command.rawValue
-
-    /// Classroom countdown in the corner: Control+Shift+T.
-    static let countdownKeyCode = kVK_ANSI_T
-    static let countdownModifiers: UInt = NSEvent.ModifierFlags.control.rawValue | NSEvent.ModifierFlags.shift.rawValue
 
     static let relevantModifiers: NSEvent.ModifierFlags = [.command, .option, .control, .shift]
 
@@ -34,37 +21,67 @@ enum HotkeyConflicts {
     static func registeredShortcuts(app: AppSettings) -> [Shortcut] {
         let shift = NSEvent.ModifierFlags.shift.rawValue
         let option = NSEvent.ModifierFlags.option.rawValue
-        var list: [Shortcut] = [
-            Shortcut(name: "Static Zoom", keyCode: app.hotKeyCode, modifiers: app.hotKeyModifiers),
-            Shortcut(name: "Draw", keyCode: app.drawHotKeyCode, modifiers: app.drawHotKeyModifiers),
-            Shortcut(name: "Live Zoom", keyCode: app.liveHotKeyCode, modifiers: app.liveHotKeyModifiers),
-            Shortcut(name: "Break Timer", keyCode: app.breakHotKeyCode, modifiers: app.breakHotKeyModifiers),
-            Shortcut(name: "Snip", keyCode: app.snipHotKeyCode, modifiers: app.snipHotKeyModifiers),
-            Shortcut(name: "Snip to File", keyCode: app.snipHotKeyCode, modifiers: app.snipHotKeyModifiers ^ shift),
-            Shortcut(name: "OCR Snip", keyCode: app.snipOcrHotKeyCode, modifiers: app.snipOcrHotKeyModifiers),
-            Shortcut(name: "Record Screen", keyCode: app.recordHotKeyCode, modifiers: app.recordHotKeyModifiers),
-            Shortcut(name: "Record Region", keyCode: app.recordHotKeyCode, modifiers: app.recordHotKeyModifiers ^ shift),
-            Shortcut(name: "Panorama", keyCode: app.panoramaHotKeyCode, modifiers: app.panoramaHotKeyModifiers),
-            Shortcut(name: "Panorama to File", keyCode: app.panoramaHotKeyCode, modifiers: app.panoramaHotKeyModifiers ^ shift),
-            Shortcut(name: "DemoMirror", keyCode: app.demoMirrorHotKeyCode, modifiers: app.demoMirrorHotKeyModifiers),
-            Shortcut(name: "DemoMirror Region", keyCode: app.demoMirrorHotKeyCode, modifiers: app.demoMirrorHotKeyModifiers ^ shift),
-            Shortcut(name: "DemoMirror Window", keyCode: app.demoMirrorHotKeyCode, modifiers: app.demoMirrorHotKeyModifiers ^ option),
-        ]
+        var list: [Shortcut] = []
+        func add(_ name: String, _ keyCode: Int, _ modifiers: UInt, _ command: AppCommand) {
+            // A key code of 0 turns a shortcut off.
+            guard keyCode != 0 else { return }
+            list.append(Shortcut(name: name, keyCode: keyCode, modifiers: modifiers, command: command))
+        }
+        add("Static Zoom", app.hotKeyCode, app.hotKeyModifiers, .activateStaticZoom)
+        add("Draw", app.drawHotKeyCode, app.drawHotKeyModifiers, .activateDrawWithoutZoom)
+        add("Live Zoom", app.liveHotKeyCode, app.liveHotKeyModifiers, .activateLiveZoom)
+        add("Break Timer", app.breakHotKeyCode, app.breakHotKeyModifiers, .toggleBreakTimer)
+        add("Snip", app.snipHotKeyCode, app.snipHotKeyModifiers, .snipRegion(save: false))
+        add("Snip to File", app.snipHotKeyCode, app.snipHotKeyModifiers ^ shift, .snipRegion(save: true))
+        add("OCR Snip", app.snipOcrHotKeyCode, app.snipOcrHotKeyModifiers, .snipOcr)
+        add("Record Screen", app.recordHotKeyCode, app.recordHotKeyModifiers, .toggleRecording(region: false))
+        add("Record Region", app.recordHotKeyCode, app.recordHotKeyModifiers ^ shift, .toggleRecording(region: true))
+        add("Panorama", app.panoramaHotKeyCode, app.panoramaHotKeyModifiers, .startPanorama(save: false))
+        add("Panorama to File", app.panoramaHotKeyCode, app.panoramaHotKeyModifiers ^ shift, .startPanorama(save: true))
+        add("DemoMirror", app.demoMirrorHotKeyCode, app.demoMirrorHotKeyModifiers, .toggleDemoMirror(scope: .screen))
+        add("DemoMirror Region", app.demoMirrorHotKeyCode, app.demoMirrorHotKeyModifiers ^ shift, .toggleDemoMirror(scope: .region))
+        add("DemoMirror Window", app.demoMirrorHotKeyCode, app.demoMirrorHotKeyModifiers ^ option, .toggleDemoMirror(scope: .window))
         #if !TEACHLENS_APP_STORE
-        list.append(Shortcut(name: "DemoType", keyCode: app.demoTypeHotKeyCode, modifiers: app.demoTypeHotKeyModifiers))
-        list.append(Shortcut(name: "DemoType Reset", keyCode: app.demoTypeHotKeyCode, modifiers: app.demoTypeHotKeyModifiers ^ shift))
+        add("DemoType", app.demoTypeHotKeyCode, app.demoTypeHotKeyModifiers, .startDemoType)
+        add("DemoType Reset", app.demoTypeHotKeyCode, app.demoTypeHotKeyModifiers ^ shift, .resetDemoType)
         #endif
         let keystrokes = KeystrokeSettingsStore().load()
-        list.append(Shortcut(name: "Show Keystrokes", keyCode: keystrokes.toggleKeyCode, modifiers: keystrokes.toggleModifiers))
+        add("Show Keystrokes", keystrokes.toggleKeyCode, keystrokes.toggleModifiers, .toggleKeystrokes)
         let spotlight = SpotlightSettingsStore().load()
-        list.append(Shortcut(name: "Spotlight", keyCode: spotlight.toggleKeyCode, modifiers: spotlight.toggleModifiers))
+        add("Spotlight", spotlight.toggleKeyCode, spotlight.toggleModifiers, .toggleSpotlight)
         let captions = CaptionSettingsStore().load()
-        list.append(Shortcut(name: "Live Captions", keyCode: captions.toggleKeyCode, modifiers: captions.toggleModifiers))
-        list.append(Shortcut(name: "Whiteboard", keyCode: whiteboardKeyCode, modifiers: whiteboardModifiers))
-        list.append(Shortcut(name: "Hide Overlays", keyCode: hideOverlaysKeyCode, modifiers: hideOverlaysModifiers))
-        list.append(Shortcut(name: "Class Countdown", keyCode: countdownKeyCode, modifiers: countdownModifiers))
-        // A key code of 0 disables a shortcut.
-        return list.filter { $0.keyCode != 0 }
+        add("Live Captions", captions.toggleKeyCode, captions.toggleModifiers, .toggleCaptions)
+        add("Whiteboard", app.whiteboardHotKeyCode, app.whiteboardHotKeyModifiers, .toggleWhiteboard)
+        add("Class Countdown", app.countdownHotKeyCode, app.countdownHotKeyModifiers, .toggleCountdown)
+        add("Hide Overlays", app.hideOverlaysHotKeyCode, app.hideOverlaysHotKeyModifiers, .toggleHideOverlays)
+        return list
+    }
+
+    /// Shortcuts macOS itself reacts to right now, such as "Switch to Desktop 1".
+    /// macOS keeps the key press for itself, so TeachLens never sees it.
+    static func takenByMacOS(_ shortcuts: [Shortcut]) -> [Shortcut] {
+        var copied: Unmanaged<CFArray>?
+        guard CopySymbolicHotKeys(&copied) == noErr,
+              let system = copied?.takeRetainedValue() as? [[String: Any]] else { return [] }
+        let taken = system.filter { ($0[kHISymbolicHotKeyEnabled as String] as? Bool) == true }
+            .compactMap { info -> (code: Int, modifiers: UInt32)? in
+                guard let code = info[kHISymbolicHotKeyCode as String] as? Int,
+                      let modifiers = info[kHISymbolicHotKeyModifiers as String] as? Int else { return nil }
+                return (code, UInt32(truncatingIfNeeded: modifiers))
+            }
+        return shortcuts.filter { shortcut in
+            taken.contains { $0.code == shortcut.keyCode && $0.modifiers == carbonModifiers(shortcut.modifiers) }
+        }
+    }
+
+    static func carbonModifiers(_ modifiers: UInt) -> UInt32 {
+        let flags = NSEvent.ModifierFlags(rawValue: modifiers)
+        var carbon: UInt32 = 0
+        if flags.contains(.command) { carbon |= UInt32(cmdKey) }
+        if flags.contains(.option) { carbon |= UInt32(optionKey) }
+        if flags.contains(.control) { carbon |= UInt32(controlKey) }
+        if flags.contains(.shift) { carbon |= UInt32(shiftKey) }
+        return carbon
     }
 
     /// The name of the existing shortcut that `keyCode` + `modifiers` would
@@ -79,7 +96,7 @@ enum HotkeyConflicts {
 
     /// A readable form such as "⌃0".
     static func displayString(keyCode: Int, modifiers: UInt) -> String {
-        guard keyCode != 0 else { return "Off" }
+        guard keyCode != 0 else { return L10n.t("Off", "關閉") }
         let flags = NSEvent.ModifierFlags(rawValue: modifiers)
         var text = ""
         if flags.contains(.control) { text += "⌃" }

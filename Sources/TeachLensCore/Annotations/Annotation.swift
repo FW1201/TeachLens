@@ -35,14 +35,14 @@ enum AnnotationColor: String, CaseIterable, Equatable {
 
     var displayName: String {
         switch self {
-        case .red: "Red"
-        case .green: "Green"
-        case .blue: "Blue"
-        case .yellow: "Yellow"
-        case .orange: "Orange"
-        case .pink: "Pink"
-        case .white: "White"
-        case .black: "Black"
+        case .red: L10n.t("Red", "紅")
+        case .green: L10n.t("Green", "綠")
+        case .blue: L10n.t("Blue", "藍")
+        case .yellow: L10n.t("Yellow", "黃")
+        case .orange: L10n.t("Orange", "橘")
+        case .pink: L10n.t("Pink", "粉紅")
+        case .white: L10n.t("White", "白")
+        case .black: L10n.t("Black", "黑")
         }
     }
 }

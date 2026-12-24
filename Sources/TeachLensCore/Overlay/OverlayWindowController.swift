@@ -7,23 +7,24 @@ private final class OverlayWindow: NSWindow {
 
 @MainActor
 final class OverlayWindowController {
-    private let userSelectedResourceAccess: UserSelectedResourceAccess
     private let settingsStore: SettingsStore
     private let permissionService: PermissionService
     private var window: NSWindow?
     private weak var canvasView: ZoomCanvasView?
     private var viewportController: ZoomViewportController?
+    private weak var annotationController: AnnotationController?
+    private var commandSink: ((AppCommand) -> Void)?
+    private lazy var palette = makePalette()
     private var zoomTimer: Timer?
     private var zoomAnimationCompletion: (() -> Void)?
 
-    private static let zoomFrameInterval: TimeInterval = 1.0 / 60.0
+    /// Fast enough for 120 Hz displays; redraws merge into one per refresh.
+    private static let zoomFrameInterval: TimeInterval = 1.0 / 120.0
 
     init(
-        userSelectedResourceAccess: UserSelectedResourceAccess,
         settingsStore: SettingsStore,
         permissionService: PermissionService
     ) {
-        self.userSelectedResourceAccess = userSelectedResourceAccess
         self.settingsStore = settingsStore
         self.permissionService = permissionService
     }
@@ -33,7 +34,6 @@ final class OverlayWindowController {
         viewportController: ZoomViewportController,
         annotationController: AnnotationController,
         smoothImage: Bool,
-        excludeFromScreenCapture: Bool = false,
         commandSink: @escaping (AppCommand) -> Void
     ) {
         close()
@@ -50,17 +50,9 @@ final class OverlayWindowController {
         window.isOpaque = true
         window.acceptsMouseMovedEvents = true
         window.isReleasedWhenClosed = false
-        if excludeFromScreenCapture {
-            // Live zoom captures the screen live and displays it in this overlay.
-            // Marking the window as non-shareable keeps ScreenCaptureKit from
-            // capturing the overlay back into itself, which would otherwise feed
-            // the magnified output into the next frame and zoom in infinitely.
-            window.sharingType = .none
-        } else {
-            // Static zoom and draw-only overlays must be visible to the recorder
-            // so annotations made during screen recording are captured.
-            window.sharingType = .readOnly
-        }
+        // Students must see the zoom in a recording and in a shared screen. Live
+        // zoom leaves this window out of its own capture (LiveCaptureSession).
+        window.sharingType = .readOnly
 
         let canvasView = ZoomCanvasView(
             frame: CGRect(origin: .zero, size: capturedFrame.display.frame.size),
@@ -68,12 +60,11 @@ final class OverlayWindowController {
             viewportController: viewportController,
             annotationController: annotationController,
             smoothImage: smoothImage,
-            userSelectedResourceAccess: userSelectedResourceAccess,
             settingsStore: settingsStore,
             permissionService: permissionService,
             commandSink: commandSink
         )
-        window.contentView = canvasView
+        window.contentView = canvasView.makeContainer()
         window.makeKeyAndOrderFront(nil)
         // Activate the app so NSCursor.hide() takes effect immediately; as a
         // menu-bar accessory the app is otherwise inactive and the hidden cursor
@@ -83,6 +74,45 @@ final class OverlayWindowController {
         self.canvasView = canvasView
         self.window = window
         self.viewportController = viewportController
+        self.annotationController = annotationController
+        self.commandSink = commandSink
+        canvasView.onToolsChange = { [weak self] in self?.refreshPalette() }
+    }
+
+    // MARK: Pen palette
+
+    private func makePalette() -> PenPalette {
+        let palette = PenPalette()
+        palette.onPointerInside = { [weak self] in self?.canvasView?.pointerOnPalette = $0 }
+        palette.onAction = { [weak self] in self?.run($0) }
+        return palette
+    }
+
+    /// Shows the palette while drawing or typing, with the current pen.
+    func refreshPalette() {
+        guard PenPalette.isEnabled, let window, let canvasView, let annotationController, canvasView.wantsPalette else {
+            palette.hide()
+            return
+        }
+        palette.show(on: window.frame,
+                     tool: canvasView.interactionMode == .typing ? .text : annotationController.currentTool,
+                     color: annotationController.currentStyle.color, stroking: canvasView.isStroking)
+    }
+
+    private func run(_ action: PenPalette.Action) {
+        guard let canvasView, let commandSink else { return }
+        switch action {
+        case .tool(.text):
+            if canvasView.interactionMode != .typing { commandSink(.toggleTyping(rightAligned: false)) }
+        case .tool(let tool):
+            canvasView.startDrawing()
+            commandSink(.setTool(tool))
+        case .color(let color): commandSink(.setColor(color))
+        case .undo: commandSink(.undo)
+        case .clear: commandSink(.clear)
+        case .leave: canvasView.stepBack()
+        }
+        requestRedraw()
     }
 
     func runZoomAnimation(completion: (() -> Void)? = nil) {
@@ -131,8 +161,8 @@ final class OverlayWindowController {
     }
 
     /// Pushes a freshly captured live frame to the canvas during live zoom.
-    func updateLiveImage(_ image: CGImage) {
-        canvasView?.updateLiveImage(image)
+    func updateLiveFrame(_ frame: LiveFrame) {
+        canvasView?.updateLiveFrame(frame)
     }
 
     /// Toggles drawing mode on the overlay (used by the draw hotkey while live
@@ -140,6 +170,7 @@ final class OverlayWindowController {
     func toggleDrawingMode() {
         canvasView?.toggleDrawingMode()
     }
+
     /// Begins a region snip on the current viewport (used when the snip hotkey is
     /// pressed while already zoomed). `onFinished` is called when it ends.
     func beginRegionSnip(action: SnipAction, onFinished: @escaping () -> Void) {
@@ -149,15 +180,10 @@ final class OverlayWindowController {
         }
         canvasView.beginRegionSnip(action: action, onFinished: onFinished)
     }
-    /// The overlay's window number, used to exclude it from live screen capture
-    /// so the magnified overlay is never captured back into itself.
-    var overlayWindowNumber: Int? { window?.windowNumber }
 
-    /// Renders the overlay exactly as TeachLens shows it so the recorder can encode
-    /// zoom/drawing even when ScreenCaptureKit omits our own windows.
-    func captureFrameForRecording(sourceRect: CGRect?) -> CGImage? {
-        canvasView?.captureRecordingImage(sourceRect: sourceRect)
-    }
+    /// The overlay's window number, so live zoom can check that its capture
+    /// leaves the overlay out.
+    var overlayWindowNumber: Int? { window?.windowNumber }
 
     func requestRedraw() {
         canvasView?.needsDisplay = true
@@ -165,6 +191,8 @@ final class OverlayWindowController {
 
     func prepareForPresentedWindow() {
         guard let window else { return }
+        canvasView?.onToolsChange = nil
+        palette.hide()
         canvasView?.prepareForClose()
         window.level = NSWindow.Level(rawValue: NSWindow.Level.normal.rawValue - 1)
     }
@@ -176,10 +204,13 @@ final class OverlayWindowController {
 
         guard let window else { return }
 
+        canvasView?.onToolsChange = nil
+        palette.hide()
         canvasView?.prepareForClose()
         window.orderOut(nil)
         canvasView = nil
         viewportController = nil
+        commandSink = nil
         self.window = nil
 
         // Defer the final close so the window and its content view are not
