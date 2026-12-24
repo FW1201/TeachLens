@@ -63,8 +63,20 @@ final class AppController: NSObject {
         modeCoordinator.handle(.activateLiveZoom)
     }
 
+    @objc func captureRegion() {
+        modeCoordinator.handle(.snipRegion(save: false))
+    }
+
+    @objc func recognizeText() {
+        modeCoordinator.handle(.snipOcr)
+    }
+
     @objc func toggleRecording() {
         modeCoordinator.handle(.toggleRecording(region: false))
+    }
+
+    @objc func togglePauseRecording() {
+        modeCoordinator.handle(.togglePauseRecording)
     }
 
     @objc func startPanorama() {

@@ -173,7 +173,7 @@ final class CaptureResults: ObservableObject {
 // MARK: - Card
 
 /// The card at the bottom left after a capture. It leaves by itself unless the
-/// pointer rests on it, and students can't see it.
+/// pointer rests on it, and is left out of recordings.
 @MainActor
 private final class CaptureCard {
     enum Content {
@@ -252,7 +252,7 @@ private final class CaptureCard {
         panel.isReleasedWhenClosed = false
         panel.hidesOnDeactivate = false
         panel.animationBehavior = .none
-        panel.sharingType = .none
+        TeacherWindows.register(panel)
         panel.contentView = FirstClickHostingView(rootView: CaptureCardView(model: model))
         return panel
     }

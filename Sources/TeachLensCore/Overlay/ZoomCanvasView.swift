@@ -34,11 +34,17 @@ final class ZoomCanvasView: NSView {
     private let commandSink: (AppCommand) -> Void
     private var latestCursorLocation: CGPoint?
     private var pointerViewPoint: CGPoint = .zero
-    private var isDrawingMode = false
+    private(set) var isDrawingMode = false { didSet { if isDrawingMode != oldValue { onToolsChange?() } } }
+    /// Drawing, typing or a stroke started or ended, so the pen palette follows.
+    var onToolsChange: (() -> Void)?
     /// While a stroke is drawn, macOS delivers every pointer position instead
     /// of merging the ones between two screen refreshes.
-    private var isStroking = false {
-        didSet { if isStroking != oldValue { NSEvent.isMouseCoalescingEnabled = !isStroking } }
+    private(set) var isStroking = false {
+        didSet {
+            guard isStroking != oldValue else { return }
+            NSEvent.isMouseCoalescingEnabled = !isStroking
+            onToolsChange?()
+        }
     }
     /// The tool of the in-progress stroke, used to hide the pen cursor while a
     /// shape (line/arrow/rectangle/ellipse) is being dragged out.
@@ -53,7 +59,12 @@ final class ZoomCanvasView: NSView {
     private var liveZoomClickThrough = false
     /// Region-snip state: while active, a drag selects a rectangle of the
     /// current viewport to copy or save.
-    private var isSelectingRegion = false { didSet { refreshSelection() } }
+    private var isSelectingRegion = false {
+        didSet {
+            refreshSelection()
+            if isSelectingRegion != oldValue { onToolsChange?() }
+        }
+    }
     private var regionAction: SnipAction = .copyImage
     private var regionAnchor: CGPoint?
     private var regionRect: CGRect = .zero { didSet { refreshSelection() } }
@@ -115,6 +126,24 @@ final class ZoomCanvasView: NSView {
             }
             updateLiveZoomInteractivity()
             needsDisplay = true
+            onToolsChange?()
+        }
+    }
+
+    /// Whether the pen palette belongs on screen.
+    var wantsPalette: Bool { (isDrawingMode || interactionMode == .typing) && !isSelectingRegion }
+
+    /// The palette is a window of its own: while the pointer is on it, the real
+    /// pointer replaces the pen dot.
+    var pointerOnPalette = false {
+        didSet {
+            guard pointerOnPalette != oldValue else { return }
+            if pointerOnPalette {
+                showSystemCursor()
+            } else if !liveZoomClickThrough, !isSelectingRegion {
+                hideSystemCursor()
+            }
+            needsDisplay = true
         }
     }
 
@@ -169,6 +198,26 @@ final class ZoomCanvasView: NSView {
         if isSelectingRegion { selectionView.needsDisplay = true }
     }
 
+    /// Makes sure the next drag draws, coming from typing or plain zoom.
+    func startDrawing() {
+        if interactionMode == .typing { commandSink(.toggleTyping(rightAligned: false)) }
+        enterDrawingMode()
+        needsDisplay = true
+    }
+
+    /// Esc: one step back. Typing ends first; drawing on live zoom returns to
+    /// live zoom; anything else closes the overlay.
+    func stepBack() {
+        if interactionMode == .typing {
+            commandSink(.toggleTyping(rightAligned: false))
+        } else if interactionMode == .liveZoom && isDrawingMode {
+            exitDrawingMode()
+            needsDisplay = true
+        } else {
+            commandSink(.exit)
+        }
+    }
+
     /// Toggles drawing mode from outside (e.g. the draw hotkey while live
     /// zoomed): it arms drawing if idle, or leaves drawing mode if already on,
     /// without changing magnification.
@@ -211,7 +260,7 @@ final class ZoomCanvasView: NSView {
         if interactionMode == .typing, let caret = annotationController.typingCaret() {
             scene.caret = (origin: caret.origin, height: caret.height, color: color)
         }
-        if isDrawingMode && !isDrawingShapeStroke {
+        if isDrawingMode && !isDrawingShapeStroke && !pointerOnPalette {
             scene.pen = (center: pointerViewPoint, width: annotationController.currentStyle.rootWidth, color: color)
         }
         sceneView.update(scene)
@@ -476,6 +525,25 @@ final class ZoomCanvasView: NSView {
         for _ in 0..<abs(steps) { commandSink(steps > 0 ? up : down) }
     }
 
+    /// ⌘Z, ⌘S and ⌘C belong to the overlay, ahead of the Edit menu.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard event.type == .keyDown, window?.firstResponder === self, !isSelectingRegion,
+              event.modifierFlags.intersection([.command, .option, .control]) == .command,
+              [1, 6, 8].contains(event.keyCode) else { return super.performKeyEquivalent(with: event) }
+        keyDown(with: event)
+        return true
+    }
+
+    /// ⌘V while typing on the screen.
+    @objc func paste(_ sender: Any?) {
+        guard interactionMode == .typing, let text = NSPasteboard.general.string(forType: .string), !text.isEmpty else {
+            NSSound.beep()
+            return
+        }
+        annotationController.insertText(text.replacingOccurrences(of: "\r\n", with: "\n"))
+        needsDisplay = true
+    }
+
     override func keyDown(with event: NSEvent) {
         if isSelectingRegion {
             if event.keyCode == 53 {
@@ -505,17 +573,7 @@ final class ZoomCanvasView: NSView {
         }
         switch event.keyCode {
         case 53:
-            // Esc leaves typing mode first (matching TeachLens). In live-zoom
-            // drawing it leaves drawing mode but stays in live zoom; otherwise
-            // it exits the overlay.
-            if interactionMode == .typing {
-                commandSink(.toggleTyping(rightAligned: false))
-            } else if interactionMode == .liveZoom && isDrawingMode {
-                exitDrawingMode()
-                needsDisplay = true
-            } else {
-                commandSink(.exit)
-            }
+            stepBack()
         case 48:
             // Swallow Tab so it never beeps; the ellipse gesture reads the live
             // Tab key state at stroke start instead.
@@ -553,7 +611,10 @@ final class ZoomCanvasView: NSView {
             annotationController.insertText("\n")
             needsDisplay = true
         default:
-            if interactionMode == .typing, let characters = event.characters, !characters.isEmpty {
+            if interactionMode == .typing, event.modifierFlags.contains(.command) {
+                // A shortcut, not text.
+                break
+            } else if interactionMode == .typing, let characters = event.characters, !characters.isEmpty {
                 annotationController.insertText(characters)
                 needsDisplay = true
             } else {
@@ -749,6 +810,8 @@ final class ZoomCanvasView: NSView {
     /// When typing mode ends, keep the system cursor at the last mouse position
     /// tracked while typing, or at the text caret once text has locked it.
     private func anchorCursorAfterTyping() {
+        // Another tool was picked on the palette: the view and the pointer stay.
+        guard !pointerOnPalette else { return }
         if annotationController.isTypingLocked, let caret = annotationController.typingCaret() {
             anchorCursor(toContentPoint: caret.origin, reason: "anchor after typing caret")
             return

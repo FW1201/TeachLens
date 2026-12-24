@@ -18,6 +18,8 @@ enum AppCommand: Equatable {
     case snipOcr
     case startPanorama(save: Bool)
     case toggleRecording(region: Bool)
+    /// Pause or go on with the running recording.
+    case togglePauseRecording
     #if !TEACHLENS_APP_STORE
     case startDemoType
     case resetDemoType

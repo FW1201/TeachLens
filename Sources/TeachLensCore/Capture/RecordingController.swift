@@ -622,6 +622,7 @@ final class RecordingController {
 
     private var stream: SCStream?
     private var streamOutput: RecordingStreamOutput?
+    private var teacherWindows: TeacherWindowFilter? { didSet { if teacherWindows !== oldValue { oldValue?.stop() } } }
     private var micOutput: RecordingMicOutput?
     private var captureSession: AVCaptureSession?
     private var engine: RecordingEngine?
@@ -764,7 +765,7 @@ final class RecordingController {
         window.backgroundColor = .clear
         window.isOpaque = false
         window.ignoresMouseEvents = true
-        window.sharingType = .none
+        TeacherWindows.register(window)
         window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
         window.isReleasedWhenClosed = false
 
@@ -795,7 +796,7 @@ final class RecordingController {
 
     private func startStreaming(display: DisplayDescriptor, sourceRect: CGRect?) async throws {
         let settings = settingsStore.load()
-        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        let content = try await CaptureFilter.everyWindow()
         guard let scDisplay = content.displays.first(where: { $0.displayID == display.id }) else {
             throw ScreenCaptureError.displayNotFound
         }
@@ -860,6 +861,7 @@ final class RecordingController {
         }
 
         try await stream.startCapture()
+        teacherWindows = TeacherWindowFilter(stream: stream, displayID: display.id)
     }
 
     private func setupMicrophone(device: AVCaptureDevice, engine: RecordingEngine, windNoiseRemoval: Bool) throws {
@@ -894,6 +896,7 @@ final class RecordingController {
         let recordingSourceRect = self.recordingSourceRect
         self.stream = nil
         self.streamOutput = nil
+        teacherWindows = nil
         self.recordingDisplay = nil
         self.recordingSourceRect = nil
 
@@ -1176,6 +1179,7 @@ final class RecordingController {
         micOutput = nil
         stream = nil
         streamOutput = nil
+        teacherWindows = nil
         engine = nil
         timeline = nil
         recordingDisplay = nil

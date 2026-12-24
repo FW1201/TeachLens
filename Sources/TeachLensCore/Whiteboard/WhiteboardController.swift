@@ -659,7 +659,7 @@ struct WhiteboardView: View {
                 .staggered(14)
             Button(action: onInsertScreenshot) { Image(systemName: "camera.viewfinder") }
                 .buttonStyle(ChromeIconButtonStyle())
-                .help(L10n.t("Insert Screenshot as New Page", "插入螢幕截圖為新頁面"))
+                .help(L10n.t("Insert a screenshot (⌘V pastes a picture or text)", "插入螢幕截圖（⌘V 可貼上圖片或文字）"))
                 .accessibilityLabel(L10n.t("Insert Screenshot", "插入螢幕截圖"))
                 .staggered(15)
             Button(action: onToggleFullScreen) { Image(systemName: "arrow.up.left.and.arrow.down.right") }
@@ -901,7 +901,7 @@ private struct WhiteboardPagesView: View {
     }
 }
 
-/// The whiteboard window (Control+Shift+W).
+/// The whiteboard window.
 @MainActor
 final class WhiteboardController: NSObject, NSWindowDelegate {
     private let store: WhiteboardStore
@@ -912,6 +912,8 @@ final class WhiteboardController: NSObject, NSWindowDelegate {
     /// main thread, one save at a time, so drawing never stutters.
     private let saveQueue = DispatchQueue(label: "io.github.fw1201.teachlens.whiteboard-save", qos: .utility)
     private var terminateObserver: NSObjectProtocol?
+    /// Takes a still of the screen students see. Set by AppDelegate.
+    var captureScreen: (@MainActor () async throws -> CGImage)?
 
     /// Screenshots are scaled down to this width before they are stored: twice
     /// the page width is sharp in PDF and PNG exports and keeps saves small.
@@ -1024,31 +1026,99 @@ final class WhiteboardController: NSObject, NSWindowDelegate {
     }
 
     private func insertScreenshot() {
+        guard let captureScreen else { return NSSound.beep() }
+        // The whiteboard itself must not be in the picture.
         let window = self.window
         window?.orderOut(nil)
         Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 350_000_000)
-            // The screen students see, or the one the teacher is working on;
-            // not always the main display.
-            let displayID = PresentationDisplay.screen().flatMap(PresentationDisplay.displayID) ?? CGMainDisplayID()
-            let image = CGDisplayCreateImage(displayID)
+            // Let the windows behind redraw what the whiteboard covered.
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            let image = try? await captureScreen()
             window?.makeKeyAndOrderFront(nil)
             guard let self else { return }
-            guard let image,
-                  let png = Self.storablePNG(image) else {
-                let alert = NSAlert()
-                alert.messageText = L10n.t("Couldn’t capture the screen", "無法擷取螢幕")
-                alert.informativeText = L10n.t("Allow Screen Recording for TeachLens in System Settings, then reopen TeachLens.",
-                                               "請在系統設定開啟 TeachLens 的「螢幕錄製」權限，再重新打開 TeachLens。")
-                alert.runModal()
+            if let image, let png = Self.storablePNG(image) {
+                self.add { $0.addPicture(png: png) }
                 return
             }
-            self.model.checkpoint()
-            self.model.document.addPage(after: .white)
-            self.model.document.currentPage.imagePNG = png
-            self.scheduleSave()
+            GlassToast.shared.show(
+                symbol: "exclamationmark.triangle.fill",
+                title: L10n.t("Couldn’t capture the screen", "無法擷取螢幕"),
+                message: L10n.t("Allow Screen Recording for TeachLens, then reopen it.",
+                                "請允許 TeachLens 的「螢幕錄製」權限，再重新打開。"),
+                tint: .orange,
+                action: GlassToast.Action(title: L10n.t("Open Settings", "打開設定")) {
+                    if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
+                        NSWorkspace.shared.open(url)
+                    }
+                },
+                duration: 8)
         }
     }
+
+    // MARK: Adding pictures and text
+
+    /// Changes the document as one undo step and saves it.
+    private func add(_ change: (inout WhiteboardDocument) -> Void) {
+        model.checkpoint()
+        change(&model.document)
+        scheduleSave()
+    }
+
+    /// Puts a picture on the page, or on a new one when the page is in use.
+    func addPicture(_ image: CGImage) {
+        guard let png = Self.storablePNG(image) else { return NSSound.beep() }
+        add { $0.addPicture(png: png) }
+        if !isVisible { show() }
+    }
+
+    func addText(_ text: String) {
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return NSSound.beep() }
+        let color = model.color, width = model.width
+        var complete = true
+        add { complete = $0.addText(text, color: color, width: width) }
+        if !isVisible { show() }
+        if !complete {
+            GlassToast.shared.show(
+                symbol: "text.badge.xmark", title: L10n.t("The text was too long", "文字太長"),
+                message: L10n.t("Only the first \(WhiteboardDocument.maxTextLines) lines are on the whiteboard.",
+                                "白板只放入前 \(WhiteboardDocument.maxTextLines) 行。"),
+                tint: .orange, duration: 4)
+        }
+    }
+
+    /// ⌘V in the whiteboard window. The window's delegate is asked when no
+    /// text is being typed.
+    @objc func paste(_ sender: Any?) {
+        if let image = Self.picture(on: .general) {
+            addPicture(image)
+        } else if let text = NSPasteboard.general.string(forType: .string) {
+            addText(text)
+        } else {
+            NSSound.beep()
+        }
+    }
+
+    /// A copied picture, or a copied picture file. Any other copied file only
+    /// carries its icon, which nobody wants on the board.
+    static func picture(on pasteboard: NSPasteboard) -> CGImage? {
+        let files = pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+        let image: NSImage?
+        if let file = files.first {
+            guard let type = UTType(filenameExtension: file.pathExtension), type.conforms(to: .image) else { return nil }
+            image = NSImage(contentsOf: file)
+        } else {
+            image = NSImage(pasteboard: pasteboard)
+        }
+        guard let image else { return nil }
+        // The sharpest version, not the one that fits the image's size in points.
+        let bitmaps = image.representations.compactMap { $0 as? NSBitmapImageRep }
+        return bitmaps.max { $0.pixelsWide < $1.pixelsWide }?.cgImage
+            ?? image.cgImage(forProposedRect: nil, context: nil, hints: nil)
+    }
+
+    // MARK: Class record
+
+    var document: WhiteboardDocument { model.document }
 
     /// PNG data for a screenshot, scaled down to `maxScreenshotWidth`.
     static func storablePNG(_ image: CGImage) -> Data? {

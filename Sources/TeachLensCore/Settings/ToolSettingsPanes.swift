@@ -511,12 +511,14 @@ struct LiveZoomToolPane: View {
 
 struct DrawToolPane: View {
     @ObservedObject var model: ToolSettingsModel
+    @AppStorage(PenPalette.preference) private var showsPalette = true
 
     var body: some View {
         ToolPane(help: L10n.t("Left-click to draw, right-click to stop; ⌘Z undoes, E erases all.",
                               "左鍵開始畫，右鍵結束；⌘Z 復原，E 全部清除。")) {
             Section {
                 HotKeyRow(model: model, title: L10n.t("Draw without zoom", "不放大直接畫"), hotKey: .draw)
+                Toggle(L10n.t("Show the pen palette while drawing", "畫圖時顯示畫筆工具盤"), isOn: $showsPalette)
             }
             Section(L10n.t("While drawing", "畫筆操作")) {
                 tip("lineweight", L10n.t("Pen width", "筆寬"), L10n.t("Mouse wheel, [ and ], or Shift+↑/↓", "滑鼠滾輪、[ ]，或 Shift+↑／↓"))

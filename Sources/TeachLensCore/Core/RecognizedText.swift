@@ -8,7 +8,7 @@ enum RecognizedText {
     static func joined(_ text: String) -> String {
         var paragraphs: [String] = []
         var current = ""
-        for line in text.components(separatedBy: .newlines) {
+        for line in text.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: .newlines) {
             let line = line.trimmingCharacters(in: .whitespaces)
             if line.isEmpty {
                 if !current.isEmpty { paragraphs.append(current) }

@@ -120,7 +120,9 @@ final class CaptionController: NSObject, NSMenuItemValidation {
     private var requestGeneration = 0
     private var tracker = CaptionSentenceTracker()
     private var timer: Timer?
-    private var sessionStart: TimeInterval = 0
+    /// Time zero of the transcript; set again only while the transcript is empty.
+    private var sessionStart: TimeInterval = 0 { didSet { sessionCount += 1 } }
+    private var sessionCount = 0
     private var lastShownAt: TimeInterval = 0
     private var sampleGeneration = 0
 
@@ -590,6 +592,23 @@ final class CaptionController: NSObject, NSMenuItemValidation {
     private func currentTranscript() -> [CaptionSegment] {
         if isRunning { flushSentence(force: true); startRequest() }
         return transcript
+    }
+
+    /// A moment in the transcript, to read later what was said since.
+    struct Mark {
+        fileprivate let time: TimeInterval
+        fileprivate let session: Int
+    }
+
+    func mark() -> Mark {
+        Mark(time: transcript.isEmpty && !isRunning ? 0 : Self.now() - sessionStart, session: sessionCount)
+    }
+
+    /// Everything said since `mark`, timed from there. A transcript started or
+    /// cleared since then belongs to it as a whole.
+    func transcript(since mark: Mark) -> [CaptionSegment] {
+        let all = currentTranscript()
+        return mark.session == sessionCount ? CaptionFormatter.slice(all, from: mark.time) : all
     }
 
     private static func dateStamp() -> String {

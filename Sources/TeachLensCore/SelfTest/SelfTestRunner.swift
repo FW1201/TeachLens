@@ -34,6 +34,7 @@ public enum SelfTestRunner {
         try InputMathSelfTests.run()
         try TimingSelfTests.run()
         try DrawingSelfTests.run()
+        try CaptureSelfTests.run()
         try testViewportClampsZoom()
         try testViewportZoomAnimation()
         try testZoomAnimationTimingAndEndpoints()
@@ -328,6 +329,11 @@ public enum SelfTestRunner {
         try expect(controller.annotationSnapshot.count == 1, "Expected one annotation after undo")
         controller.clear()
         try expect(controller.annotationSnapshot.isEmpty, "Expected no annotations after clear")
+        controller.undo()
+        try expect(controller.annotationSnapshot.count == 1, "Undo after clear should bring the drawing back")
+        controller.undo()
+        controller.undo()
+        try expect(controller.annotationSnapshot.isEmpty, "Undo should bring a cleared drawing back only once")
     }
 
     private static func testTypingAnnotations() throws {

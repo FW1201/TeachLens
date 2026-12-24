@@ -13,9 +13,11 @@ enum BreakTimerError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .noDisplay:
-            "The active display could not be found."
+            L10n.t("The active display could not be found.", "找不到目前使用的螢幕。")
         case .backgroundImageUnavailable(let path):
-            "The break timer background image could not be loaded: \(path)"
+            path.isEmpty
+                ? L10n.t("Choose a background image for the break timer first.", "請先選擇休息計時器的背景圖片。")
+                : L10n.t("The break timer background image could not be loaded: \(path)", "無法載入休息計時器的背景圖片：\(path)")
         case .resourceAccessFailed(let description):
             description
         }
@@ -26,6 +28,15 @@ enum BreakTimerLayout {
     nonisolated static func timerText(for seconds: Int) -> String {
         guard seconds > 0 else { return "0:00" }
         return String(format: "%2d:%02d", seconds / 60, seconds % 60)
+    }
+
+    /// The time after pressing ↑ or ↓: from 4:30, up is 5:00 and down is 4:00.
+    nonisolated static func stepped(_ seconds: Int, minutes: Int) -> Int {
+        let seconds = max(0, seconds)
+        guard minutes != 0 else { return seconds }
+        let whole = seconds / 60
+        let start = minutes < 0 && seconds % 60 != 0 ? whole + 1 : whole
+        return max(0, (start + minutes) * 60)
     }
 
     nonisolated static func expiredText(for seconds: Int) -> String {
@@ -424,13 +435,7 @@ private final class BreakTimerView: NSView {
 
     private func adjustByMinutes(_ delta: Int) {
         guard remainingSeconds > 0 || delta > 0 else { return }
-        var seconds = max(0, remainingSeconds)
-        var minuteDelta = delta
-        if seconds % 60 != 0 {
-            seconds += 60 - (seconds % 60)
-            minuteDelta -= 1
-        }
-        setRemaining(max(0, seconds + minuteDelta * 60))
+        setRemaining(BreakTimerLayout.stepped(remainingSeconds, minutes: delta))
     }
 
     private func adjustBySeconds(_ delta: Int) {

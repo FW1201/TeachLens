@@ -4,8 +4,7 @@ import SwiftUI
 /// The one notice style TeachLens uses for its own feedback (mode changes,
 /// class start/end, exports, privacy pauses): a Liquid Glass capsule at the
 /// top centre of the screen under the pointer that fades after a moment.
-/// Notices are for the teacher, so they are kept out of screen captures and
-/// shared screens.
+/// Notices are for the teacher, so TeachLens leaves them out of its recordings.
 @MainActor
 final class GlassToast {
     static let shared = GlassToast()
@@ -73,7 +72,7 @@ final class GlassToast {
         panel.isReleasedWhenClosed = false
         panel.hidesOnDeactivate = false
         panel.animationBehavior = .none
-        panel.sharingType = .none
+        TeacherWindows.register(panel)
         panel.contentView = FirstClickHostingView(rootView: GlassToastView(model: model))
         self.panel = panel
         return panel

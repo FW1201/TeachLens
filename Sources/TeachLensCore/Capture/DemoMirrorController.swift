@@ -97,6 +97,7 @@ final class DemoMirrorController {
 
     private var stream: SCStream?
     private var streamOutput: DemoMirrorStreamOutput?
+    private var teacherWindows: TeacherWindowFilter? { didSet { if teacherWindows !== oldValue { oldValue?.stop() } } }
     private let sampleQueue = DispatchQueue(label: "com.teachlens.demomirror")
 
     private var backdropWindow: NSWindow?
@@ -190,6 +191,7 @@ final class DemoMirrorController {
         backdropWindow?.orderOut(nil)
         backdropWindow = nil
 
+        teacherWindows = nil
         let activeStream = stream
         stream = nil
         streamOutput = nil
@@ -303,7 +305,7 @@ final class DemoMirrorController {
         window.backgroundColor = .clear
         window.isOpaque = false
         window.ignoresMouseEvents = true
-        window.sharingType = .none
+        TeacherWindows.register(window)
         window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
         window.isReleasedWhenClosed = false
 
@@ -317,7 +319,7 @@ final class DemoMirrorController {
     // MARK: - Mirroring
 
     private func beginMirroring(source: DisplayDescriptor, target: DisplayDescriptor, region: CGRect?, window: SCWindow?) async {
-        guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true),
+        guard let content = try? await CaptureFilter.everyWindow(),
               let scDisplay = content.displays.first(where: { $0.displayID == source.id }) else {
             stop()
             reportFailure()
@@ -386,19 +388,16 @@ final class DemoMirrorController {
         streamOutput = output
         isActive = true
 
+        // Also leaves out the border, which appears only now.
+        if window == nil || trackWindow {
+            teacherWindows = TeacherWindowFilter(stream: newStream, displayID: source.id)
+        }
         showBackdrop(target: target)
         showMirrorWindow(target: target, contentSize: contentSize)
         // Mark what's being mirrored on the source display, for every scope
         // (whole screen, selected region, or window).
         showWindowBorder(source: source, localRect: sourceRect)
         startWatchingForDisplayChanges()
-        // The border exists only now, so leave it out of the running mirror.
-        if window == nil || trackWindow,
-           let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true),
-           let scDisplay = content.displays.first(where: { $0.displayID == source.id }) {
-            try? await newStream.updateContentFilter(CaptureFilter.withoutTeacherWindows(content, display: scDisplay))
-        }
-
         if window != nil {
             startTrackingTimer(source: source)
         }

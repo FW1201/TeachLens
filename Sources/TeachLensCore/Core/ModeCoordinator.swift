@@ -67,6 +67,9 @@ final class ModeCoordinator {
     )
     /// Notified when recording starts/stops so the UI (menu-bar icon) can react.
     var onRecordingStateChanged: ((Bool) -> Void)?
+    var onRecordingPauseChanged: ((Bool) -> Void)?
+    /// The recorded length so far, without pauses; nil when not recording.
+    var recordingElapsed: TimeInterval? { recordingController.elapsed }
     /// Invoked when live zoom starts/stops so global Control+Up/Down zoom
     /// hotkeys can be registered only while live zoom is active.
     var onBeginLiveZoomNavigation: (() -> Void)?
@@ -148,6 +151,8 @@ final class ModeCoordinator {
             startSnip(action: .recognizeText)
         case .toggleRecording(let region):
             toggleRecording(region: region)
+        case .togglePauseRecording:
+            recordingController.togglePause()
         case .startPanorama(let save):
             togglePanorama(save: save)
         #if !TEACHLENS_APP_STORE
@@ -174,13 +179,16 @@ final class ModeCoordinator {
             demoMirrorController.toggle(scope: scope)
         case .setTool(let tool):
             annotationController.currentTool = tool
+            overlayController.refreshPalette()
         case .setColor(let color):
             annotationController.currentStyle.color = color
             annotationController.currentStyle.alpha = 1
+            overlayController.refreshPalette()
         case .setHighlightColor(let color):
             // Shift+color: translucent highlighter of that color.
             annotationController.currentStyle.color = color
             annotationController.currentStyle.alpha = AnnotationStyle.highlightAlpha
+            overlayController.refreshPalette()
         case .increasePenWidth:
             annotationController.currentStyle.rootWidth += 1
         case .decreasePenWidth:
@@ -497,6 +505,11 @@ final class ModeCoordinator {
         recordingController.openForTrim()
     }
 
+    /// Reminds the teacher of recordings that were never saved.
+    func remindOfUnsavedRecordings() {
+        recordingController.remindOfLeftovers()
+    }
+
     /// Starts/stops screen recording. Recording runs independently of the zoom
     /// overlay so the user can zoom and draw (and have those captured) while a
     /// recording is in progress.
@@ -507,6 +520,7 @@ final class ModeCoordinator {
             self?.overlayController.prepareForPresentedWindow()
             self?.exitActiveMode()
         }
+        recordingController.onPauseChange = { [weak self] paused in self?.onRecordingPauseChanged?(paused) }
         recordingController.toggle(region: region) { [weak self] recording in
             self?.onRecordingStateChanged?(recording)
         }

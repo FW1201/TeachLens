@@ -12,6 +12,9 @@ final class OverlayWindowController {
     private var window: NSWindow?
     private weak var canvasView: ZoomCanvasView?
     private var viewportController: ZoomViewportController?
+    private weak var annotationController: AnnotationController?
+    private var commandSink: ((AppCommand) -> Void)?
+    private lazy var palette = makePalette()
     private var zoomTimer: Timer?
     private var zoomAnimationCompletion: (() -> Void)?
 
@@ -71,6 +74,45 @@ final class OverlayWindowController {
         self.canvasView = canvasView
         self.window = window
         self.viewportController = viewportController
+        self.annotationController = annotationController
+        self.commandSink = commandSink
+        canvasView.onToolsChange = { [weak self] in self?.refreshPalette() }
+    }
+
+    // MARK: Pen palette
+
+    private func makePalette() -> PenPalette {
+        let palette = PenPalette()
+        palette.onPointerInside = { [weak self] in self?.canvasView?.pointerOnPalette = $0 }
+        palette.onAction = { [weak self] in self?.run($0) }
+        return palette
+    }
+
+    /// Shows the palette while drawing or typing, with the current pen.
+    func refreshPalette() {
+        guard PenPalette.isEnabled, let window, let canvasView, let annotationController, canvasView.wantsPalette else {
+            palette.hide()
+            return
+        }
+        palette.show(on: window.frame,
+                     tool: canvasView.interactionMode == .typing ? .text : annotationController.currentTool,
+                     color: annotationController.currentStyle.color, stroking: canvasView.isStroking)
+    }
+
+    private func run(_ action: PenPalette.Action) {
+        guard let canvasView, let commandSink else { return }
+        switch action {
+        case .tool(.text):
+            if canvasView.interactionMode != .typing { commandSink(.toggleTyping(rightAligned: false)) }
+        case .tool(let tool):
+            canvasView.startDrawing()
+            commandSink(.setTool(tool))
+        case .color(let color): commandSink(.setColor(color))
+        case .undo: commandSink(.undo)
+        case .clear: commandSink(.clear)
+        case .leave: canvasView.stepBack()
+        }
+        requestRedraw()
     }
 
     func runZoomAnimation(completion: (() -> Void)? = nil) {
@@ -128,6 +170,7 @@ final class OverlayWindowController {
     func toggleDrawingMode() {
         canvasView?.toggleDrawingMode()
     }
+
     /// Begins a region snip on the current viewport (used when the snip hotkey is
     /// pressed while already zoomed). `onFinished` is called when it ends.
     func beginRegionSnip(action: SnipAction, onFinished: @escaping () -> Void) {
@@ -137,6 +180,7 @@ final class OverlayWindowController {
         }
         canvasView.beginRegionSnip(action: action, onFinished: onFinished)
     }
+
     /// The overlay's window number, so live zoom can check that its capture
     /// leaves the overlay out.
     var overlayWindowNumber: Int? { window?.windowNumber }
@@ -147,6 +191,8 @@ final class OverlayWindowController {
 
     func prepareForPresentedWindow() {
         guard let window else { return }
+        canvasView?.onToolsChange = nil
+        palette.hide()
         canvasView?.prepareForClose()
         window.level = NSWindow.Level(rawValue: NSWindow.Level.normal.rawValue - 1)
     }
@@ -158,10 +204,13 @@ final class OverlayWindowController {
 
         guard let window else { return }
 
+        canvasView?.onToolsChange = nil
+        palette.hide()
         canvasView?.prepareForClose()
         window.orderOut(nil)
         canvasView = nil
         viewportController = nil
+        commandSink = nil
         self.window = nil
 
         // Defer the final close so the window and its content view are not

@@ -12,8 +12,25 @@ final class ClassSession: ObservableObject {
 
     private let courseModes: CourseModeController
     private let testCenter: TestCenter
-    private var before: CourseMode?
-    private var beforeModeID: String?
+    /// The setup before class. Also kept on disk, so it comes back even when
+    /// TeachLens quits in the middle of a class.
+    private var before: Before? {
+        didSet {
+            if let before, let data = try? JSONEncoder().encode(before) {
+                UserDefaults.standard.set(data, forKey: Self.beforeKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: Self.beforeKey)
+            }
+        }
+    }
+    private var record: ClassRecord?
+
+    private struct Before: Codable {
+        var mode: CourseMode
+        var modeID: String?
+    }
+
+    private static let beforeKey = "classSession.before"
 
     /// Called whenever `inClass` changes (menu title, menu-bar icon).
     var onChange: ((Bool) -> Void)?
@@ -21,6 +38,9 @@ final class ClassSession: ObservableObject {
     var openCheck: (() -> Void)?
     /// Whether a screen recording is running, for the reminder at the end.
     var isRecording: (() -> Bool)?
+
+    /// Starts collecting what the class leaves behind.
+    var makeRecord: (() -> ClassRecord)?
 
     /// Permissions without which a class visibly fails.
     static let requiredPermissions: Set<String> = ["screen", "input"]
@@ -43,8 +63,8 @@ final class ClassSession: ObservableObject {
 
     func start() {
         guard !inClass else { return }
-        before = courseModes.snapshot(name: "before-class")
-        beforeModeID = courseModes.currentModeID
+        before = Before(mode: courseModes.snapshot(name: "before-class"), modeID: courseModes.currentModeID)
+        record = makeRecord?()
 
         var mode = startingMode
         mode.startBreakTimer = false
@@ -74,21 +94,56 @@ final class ClassSession: ObservableObject {
     func end() {
         guard inClass else { return }
         if let before {
-            courseModes.apply(before, showToast: false)
+            courseModes.apply(before.mode, showToast: false)
+            courseModes.markCurrent(before.modeID)
         }
-        courseModes.markCurrent(beforeModeID)
         before = nil
         inClass = false
         onChange?(false)
 
+        let record = self.record
+        self.record = nil
+        let question = record?.summary
         if isRecording?() == true {
             GlassToast.shared.show(symbol: "record.circle", title: L10n.t("Class ended", "已下課"),
                                    message: L10n.t("Recording is still running — stop it to save the video.",
                                                    "錄影仍在進行，記得停止並存檔。"),
                                    tint: .red, duration: 4)
+            guard let record, let question else { return }
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 4_500_000_000)
+                Self.offer(record, question)
+            }
+        } else if let record, let question {
+            Self.offer(record, question)
         } else {
             GlassToast.shared.show(symbol: "stop.circle.fill", title: L10n.t("Class ended", "已下課"),
                                    message: L10n.t("Your setup before class is back.", "已還原上課前的設定。"))
         }
+    }
+
+    private static func offer(_ record: ClassRecord, _ question: String) {
+        GlassToast.shared.show(
+            symbol: "tray.and.arrow.down", title: L10n.t("Class ended", "已下課"), message: question,
+            action: GlassToast.Action(title: L10n.t("Save…", "儲存…")) { record.save() },
+            duration: 12)
+    }
+
+    /// At launch: TeachLens quit during a class, so put the setup before that
+    /// class back. False when there is nothing to restore.
+    func restoreInterruptedClass() -> Bool {
+        guard let data = UserDefaults.standard.data(forKey: Self.beforeKey),
+              let saved = try? JSONDecoder().decode(Before.self, from: data) else { return false }
+        UserDefaults.standard.removeObject(forKey: Self.beforeKey)
+        var mode = saved.mode
+        // Never switch the microphone on by itself at launch.
+        mode.captions = false
+        mode.startBreakTimer = false
+        courseModes.apply(mode, showToast: false)
+        courseModes.markCurrent(saved.modeID)
+        GlassToast.shared.show(
+            symbol: "arrow.uturn.backward.circle", title: L10n.t("The last class was not ended", "上次上課沒有按「下課」"),
+            message: L10n.t("Your setup before that class is back.", "已還原上課前的設定。"), duration: 5)
+        return true
     }
 }

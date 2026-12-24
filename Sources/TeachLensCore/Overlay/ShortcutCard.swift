@@ -3,7 +3,7 @@ import SwiftUI
 
 /// Hold Control on its own for a second to see every TeachLens shortcut on a
 /// glass card; let go and it disappears. Nothing to memorise, no new button.
-/// The card is for the teacher and is kept out of shared screens.
+/// The card is for the teacher and is left out of recordings.
 @MainActor
 final class ShortcutCard {
     static let holdDelay: TimeInterval = 1.0
@@ -99,7 +99,7 @@ final class ShortcutCard {
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         panel.isReleasedWhenClosed = false
         panel.hidesOnDeactivate = false
-        panel.sharingType = .none
+        TeacherWindows.register(panel)
         self.panel = panel
         return panel
     }

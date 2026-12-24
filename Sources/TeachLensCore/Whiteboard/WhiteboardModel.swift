@@ -125,6 +125,17 @@ struct WhiteboardPage: Codable, Equatable, Sendable {
     var strokes: [WhiteboardStroke] = []
     /// PNG data of an inserted screenshot, drawn under the strokes.
     var imagePNG: Data?
+
+    var isEmpty: Bool { strokes.isEmpty && imagePNG == nil }
+}
+
+extension WhiteboardPage {
+    /// The chosen colour, unless it would vanish on this background.
+    func readable(_ color: WhiteboardColor) -> WhiteboardColor {
+        let black = WhiteboardColor.palette[0], white = WhiteboardColor.palette[WhiteboardColor.palette.count - 1]
+        if background == .black { return color == black ? white : color }
+        return color == white ? black : color
+    }
 }
 
 struct WhiteboardDocument: Codable, Equatable, Sendable {
@@ -141,6 +152,44 @@ struct WhiteboardDocument: Codable, Equatable, Sendable {
         let bg = background ?? currentPage.background
         pages.insert(WhiteboardPage(background: bg), at: currentIndex + 1)
         currentIndex += 1
+    }
+
+    /// The page has nothing on it yet, or a new one is added for the picture.
+    mutating func addPicture(png: Data) {
+        if !currentPage.isEmpty { addPage(after: .white) }
+        currentPage.imagePNG = png
+    }
+
+    /// The most lines one paste adds, about ten pages.
+    static let maxTextLines = 200
+
+    /// Adds text below what is already on the page, wrapped to the page width;
+    /// what doesn't fit continues on new pages. Every line can be erased by
+    /// itself. False when the text was too long and its end was left out.
+    @discardableResult
+    mutating func addText(_ text: String, color: WhiteboardColor, width: Double) -> Bool {
+        let margin: CGFloat = 60
+        if currentPage.imagePNG != nil { addPage() }
+        let style = WhiteboardStroke(points: [.zero], color: currentPage.readable(color), width: width,
+                                     isHighlighter: false, kind: .text, text: "")
+        let lineHeight = style.fontSize * 1.4
+        let lines = WhiteboardRenderer.wrapped(text, like: style, width: Self.canvasSize.width - 2 * margin)
+        let bottom = currentPage.strokes.flatMap(\.hitOutline).map(\.y).max()
+        var y = bottom.map { max(margin, $0 + lineHeight / 2) } ?? margin
+        for line in lines.prefix(Self.maxTextLines) {
+            if y + lineHeight > Self.canvasSize.height - margin {
+                addPage()
+                y = margin
+            }
+            if !line.isEmpty {
+                var stroke = style
+                stroke.points = [CGPoint(x: margin, y: y)]
+                stroke.text = line
+                currentPage.strokes.append(stroke)
+            }
+            y += lineHeight
+        }
+        return lines.count <= Self.maxTextLines
     }
 
     mutating func deleteCurrentPage() {
@@ -314,6 +363,33 @@ enum WhiteboardRenderer {
     static func textSize(_ stroke: WhiteboardStroke) -> CGSize {
         let string = NSAttributedString(string: stroke.text ?? "", attributes: textAttributes(stroke, color: stroke.color.cgColor))
         return string.size()
+    }
+
+    /// Breaks text into lines that fit `width`, at the places the system would
+    /// break them. Blank lines stay as empty strings.
+    static func wrapped(_ text: String, like stroke: WhiteboardStroke, width: CGFloat) -> [String] {
+        let attributes = textAttributes(stroke, color: stroke.color.cgColor)
+        var lines: [String] = []
+        let paragraphs = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\t", with: "    ")
+            .components(separatedBy: .newlines)
+        for paragraph in paragraphs {
+            let string = paragraph as NSString
+            if paragraph.trimmingCharacters(in: .whitespaces).isEmpty {
+                lines.append("")
+                continue
+            }
+            let typesetter = CTTypesetterCreateWithAttributedString(
+                NSAttributedString(string: paragraph, attributes: attributes))
+            var start = 0
+            while start < string.length {
+                let count = min(max(1, CTTypesetterSuggestLineBreak(typesetter, start, Double(width))), string.length - start)
+                lines.append(string.substring(with: NSRange(location: start, length: count)))
+                start += count
+            }
+        }
+        return lines
     }
 
     /// Text in a top-left-origin context: flip locally so glyphs stand upright.

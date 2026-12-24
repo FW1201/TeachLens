@@ -1,0 +1,153 @@
+import AppKit
+
+/// Self-tests for captures, recordings, the clipboard and the class clock.
+@MainActor
+enum CaptureSelfTests {
+    static func run() throws {
+        try testRecordingTimeline()
+        try testRecordingVault()
+        try testRecognizedText()
+        try testTextSnippets()
+        try testRetinaScreenshotSize()
+        try testWhiteboardPaste()
+        try testBreakTimerSteps()
+        try testCountdownLength()
+        try testShortcutNames()
+        try testToolbarTools()
+    }
+
+    private static func expect(_ condition: Bool, _ message: String) throws {
+        if !condition { throw SelfTestError.failure("Capture: " + message) }
+    }
+
+    private static func testRecordingTimeline() throws {
+        var timeline = RecordingTimeline(startedAt: 100)
+        try expect(timeline.offset(at: 105) == 0, "Recording: nothing is cut before the first pause")
+        timeline.pause(at: 110)
+        try expect(timeline.isPaused && timeline.offset(at: 112) == nil, "Recording: a pause should drop what is captured")
+        try expect(timeline.offset(at: 109) == 0, "Recording: late samples from before the pause should be kept")
+        try expect(timeline.elapsed(at: 200) == 10, "Recording: the clock should stand still during a pause")
+        timeline.resume(at: 130)
+        try expect(timeline.offset(at: 120) == nil && timeline.offset(at: 131) == 20,
+                   "Recording: the movie should go on without a gap after a pause")
+        try expect(timeline.elapsed(at: 135) == 15, "Recording: the clock should leave pauses out")
+        timeline.pause(at: 140)
+        timeline.resume(at: 141)
+        try expect(timeline.offset(at: 139) == 20 && timeline.offset(at: 142) == 21, "Recording: pauses should add up")
+        try expect(RecordingTimeline.text(307) == "5:07" && RecordingTimeline.text(3729) == "1:02:09",
+                   "Recording: unexpected clock text")
+    }
+
+    private static func testRecordingVault() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("TeachLensVault-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let vault = RecordingVault(folder: folder)
+        let first = try vault.newFile(named: "Lesson", extension: "mov")
+        try Data(count: 60_000).write(to: first)
+        let second = try vault.newFile(named: "Lesson", extension: "mov")
+        try expect(second.lastPathComponent == "Lesson 2.mov", "Recordings must never overwrite each other")
+        try Data(count: 10).write(to: second)
+        try expect(vault.leftovers().map(\.lastPathComponent) == ["Lesson.mov"],
+                   "Unsaved recordings should be found again, without empty files")
+    }
+
+    private static func testRecognizedText() throws {
+        try expect(RecognizedText.joined("今天的課程\n從這裡開始\n\nThis is a sen-\r\ntence that\nends.")
+            == "今天的課程從這裡開始\nThis is a sentence that ends.", "Broken lines should become paragraphs")
+        try expect(RecognizedText.link(in: "報名：https://forms.gle/abc123。謝謝") == "https://forms.gle/abc123",
+                   "A link inside Chinese text should be found")
+        try expect(RecognizedText.link(in: "no link http://") == nil, "Half a link is no link")
+        try expect(RecognizedText.menuTitle("\n  一二三四五\n六", limit: 3) == "一二三…", "Menu titles should be one short line")
+    }
+
+    private static func testTextSnippets() throws {
+        let suite = "TeachLens.TextSnippets.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suite) else { throw SelfTestError.failure("No test defaults") }
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let snippets = TextSnippets(defaults: defaults)
+        try expect(snippets.add(" 你好 ") && !snippets.add("你好") && !snippets.add("  ") && snippets.all == ["你好"],
+                   "Saved texts should be trimmed, never empty and never doubled")
+        snippets.remove("你好")
+        try expect(snippets.all.isEmpty, "Saved texts should be removable")
+    }
+
+    private static func testRetinaScreenshotSize() throws {
+        let image = try picture(width: 200, height: 100)
+        guard let png = ImageExporter.pngData(image, scale: 2), let read = NSBitmapImageRep(data: png) else {
+            throw SelfTestError.failure("A screenshot should export as PNG")
+        }
+        try expect(read.pixelsWide == 200 && abs(read.size.width - 100) < 0.5,
+                   "A Retina screenshot should keep its pixels and paste at its size on screen, got \(read.size)")
+    }
+
+    private static func testWhiteboardPaste() throws {
+        guard let png = WhiteboardController.storablePNG(try picture(width: 40, height: 30)) else {
+            throw SelfTestError.failure("A picture should be storable on the whiteboard")
+        }
+        var document = WhiteboardDocument()
+        document.addPicture(png: png)
+        try expect(document.pages.count == 1 && document.currentPage.imagePNG != nil, "A picture should use an empty page")
+        document.addPicture(png: png)
+        try expect(document.pages.count == 2, "A second picture should get its own page")
+
+        let ink = WhiteboardColor.palette[0]
+        document = WhiteboardDocument()
+        try expect(document.addText("第一行\n\n第二行", color: ink, width: 4), "A short text should fit")
+        try expect(document.currentPage.strokes.map(\.text) == ["第一行", "第二行"], "Each pasted line should be its own text")
+        let lines = Array(repeating: "一", count: 60).joined(separator: "\n")
+        document.addText(lines, color: ink, width: 4)
+        try expect(document.pages.count > 1, "A long text should go on over new pages")
+        let tooLong = Array(repeating: "一", count: WhiteboardDocument.maxTextLines + 1).joined(separator: "\n")
+        try expect(!document.addText(tooLong, color: ink, width: 4), "A text that is cut off should be reported")
+    }
+
+    private static func testBreakTimerSteps() throws {
+        try expect(BreakTimerLayout.stepped(270, minutes: -1) == 240, "Down from 4:30 should be 4:00")
+        try expect(BreakTimerLayout.stepped(270, minutes: 1) == 300, "Up from 4:30 should be 5:00")
+        try expect(BreakTimerLayout.stepped(240, minutes: -1) == 180, "Down from 4:00 should be 3:00")
+        try expect(BreakTimerLayout.stepped(20, minutes: -1) == 0 && BreakTimerLayout.stepped(-5, minutes: 1) == 60,
+                   "The break timer should stop at zero and start again from there")
+    }
+
+    private static func testCountdownLength() throws {
+        try expect(CountdownLength.seconds(from: "8") == 480 && CountdownLength.seconds(from: " 2:30 ") == 150
+            && CountdownLength.seconds(from: "2：30") == 150 && CountdownLength.seconds(from: "1.5") == 90,
+            "Countdown lengths should be read as minutes or minutes:seconds")
+        for text in ["", "0", "abc", "2:75", "-3", "1:2:3", "999"] {
+            try expect(CountdownLength.seconds(from: text) == nil, "\"\(text)\" is no countdown length")
+        }
+        try expect(CountdownLength.text(150) == "2:30", "Unexpected countdown text")
+    }
+
+    /// No shortcut may appear under a developer's name in Settings.
+    private static func testShortcutNames() throws {
+        let previous = L10n.forcedLanguage
+        L10n.forcedLanguage = "zh-Hant"
+        defer { L10n.forcedLanguage = previous }
+        try expect(TestCenter.describe(.toggleCountdown) == "課堂倒數" && TestCenter.describe(.toggleHideOverlays) == "隱藏所有畫面提示"
+            && TestCenter.describe(.togglePauseRecording) == "暫停錄影", "Shortcut names should be localized")
+    }
+
+    private static func testToolbarTools() throws {
+        for tool in ToolbarTool.allCases {
+            try expect(NSImage(systemSymbolName: tool.symbol, accessibilityDescription: nil) != nil,
+                       "\(tool.rawValue) needs an existing SF Symbol, got \(tool.symbol)")
+        }
+        for symbol in ["goforward.60", "pause.circle.fill", "play.circle.fill", "stop.circle.fill", "text.quote",
+                       "tray.and.arrow.down", "clock.arrow.circlepath", "arrow.uturn.backward.circle"] {
+            try expect(NSImage(systemSymbolName: symbol, accessibilityDescription: nil) != nil, "Missing SF Symbol \(symbol)")
+        }
+    }
+
+    private static func picture(width: Int, height: Int) throws -> CGImage {
+        guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
+            throw SelfTestError.failure("No drawing context")
+        }
+        context.setFillColor(CGColor(red: 1, green: 0, blue: 0, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        guard let image = context.makeImage() else { throw SelfTestError.failure("No picture") }
+        return image
+    }
+}

@@ -427,8 +427,8 @@ final class KeystrokeController: NSObject, NSMenuItemValidation {
     }
 
     /// What a click lands on. TeachLens's own tools (the floating toolbar, the
-    /// draw and zoom overlays, region selection) get no ring: students can't
-    /// see the toolbar, and a ring around the pen would hide the stroke.
+    /// draw and zoom overlays, region selection) get no ring: the
+    /// toolbar is not part of the lesson, and a ring around the pen would hide the stroke.
     private static func clickTarget(x: Double, y: Double) -> ClickTarget {
         let primaryHeight = NSScreen.screens.first?.frame.maxY ?? 0
         let point = NSPoint(x: x, y: primaryHeight - y)

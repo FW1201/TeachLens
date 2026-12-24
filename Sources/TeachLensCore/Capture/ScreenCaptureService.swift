@@ -37,9 +37,15 @@ enum CaptureFilter {
     }
 
     /// The screen as students should see it, for recordings and mirroring:
-    /// everything but the windows meant for the teacher.
+    /// everything but the windows meant for the teacher, including those that
+    /// are hidden right now. `content` comes from `everyWindow()`.
     static func withoutTeacherWindows(_ content: SCShareableContent, display: SCDisplay) -> SCContentFilter {
-        SCContentFilter(display: display, excludingWindows: ownWindows(in: content) { $0.sharingType == .none })
+        let ids = TeacherWindows.numbers
+        return SCContentFilter(display: display, excludingWindows: content.windows.filter { ids.contains($0.windowID) })
+    }
+
+    static func everyWindow() async throws -> SCShareableContent {
+        try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
     }
 
     private static func isOrdinary(_ window: NSWindow) -> Bool {
@@ -49,6 +55,68 @@ enum CaptureFilter {
     private static func ownWindows(in content: SCShareableContent, where matches: (NSWindow) -> Bool) -> [SCWindow] {
         let ids = Set(NSApp.windows.filter { $0.isVisible && matches($0) }.compactMap { CGWindowID(exactly: $0.windowNumber) })
         return content.windows.filter { ids.contains($0.windowID) }
+    }
+}
+
+/// Windows meant for the teacher only: the toolbar, notices, the capture card.
+/// Older macOS versions hide them from every capture by themselves. Newer ones
+/// may not, so TeachLens also leaves them out of its own recordings and mirror.
+@MainActor
+enum TeacherWindows {
+    static let didAppear = Notification.Name("TeachLensTeacherWindowDidAppear")
+
+    static func register(_ window: NSWindow) {
+        window.sharingType = .none
+        NotificationCenter.default.post(name: didAppear, object: nil)
+    }
+
+    static var numbers: Set<CGWindowID> {
+        Set(NSApp.windows.filter { $0.sharingType == .none }.compactMap { CGWindowID(exactly: $0.windowNumber) })
+    }
+}
+
+/// Leaves teacher windows made during a capture out of it as well.
+@MainActor
+final class TeacherWindowFilter {
+    private let stream: SCStream
+    private let displayID: CGDirectDisplayID
+    private var observer: NSObjectProtocol?
+    private var update: Task<Void, Never>?
+
+    init(stream: SCStream, displayID: CGDirectDisplayID) {
+        self.stream = stream
+        self.displayID = displayID
+        observer = NotificationCenter.default.addObserver(
+            forName: TeacherWindows.didAppear, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refresh() }
+        }
+    }
+
+    func stop() {
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+        observer = nil
+        update?.cancel()
+    }
+
+    private func refresh() {
+        update?.cancel()
+        update = Task { @MainActor [stream, displayID] in
+            // ScreenCaptureKit takes a moment to know about a new window.
+            var applied: Set<CGWindowID>?
+            for _ in 0..<10 {
+                guard let content = try? await CaptureFilter.everyWindow(), !Task.isCancelled,
+                      let display = content.displays.first(where: { $0.displayID == displayID }) else { return }
+                let wanted = TeacherWindows.numbers
+                let known = wanted.intersection(content.windows.map(\.windowID))
+                if known != applied {
+                    try? await stream.updateContentFilter(CaptureFilter.withoutTeacherWindows(content, display: display))
+                    applied = known
+                }
+                if known == wanted { return }
+                try? await Task.sleep(nanoseconds: 50_000_000)
+            }
+        }
     }
 }
 
@@ -88,7 +156,9 @@ final class ScreenCaptureKitCaptureService: ScreenCaptureService {
     }
 
     private func captureImage(_ display: DisplayDescriptor, overlays: Bool) async throws -> CGImage {
-        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        let content = overlays
+            ? try await CaptureFilter.everyWindow()
+            : try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         guard let captureDisplay = content.displays.first(where: { $0.displayID == display.id }) else {
             throw ScreenCaptureError.displayNotFound
         }

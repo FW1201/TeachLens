@@ -20,6 +20,8 @@ final class AnnotationController {
     var typingFontName: String = ""
 
     private var annotations: [Annotation] = []
+    /// What "clear" removed, so Undo can bring it back.
+    private var cleared: [Annotation] = []
     private var inProgress: Annotation?
     private var textAnnotationIndex: Int?
     private var insertionPoint: CGPoint = CGPoint(x: 120, y: 120)
@@ -47,6 +49,7 @@ final class AnnotationController {
 
     func reset() {
         annotations.removeAll()
+        cleared.removeAll()
         inProgress = nil
         textAnnotationIndex = nil
         insertionPoint = CGPoint(x: 120, y: 120)
@@ -155,11 +158,15 @@ final class AnnotationController {
     }
 
     func undo() {
-        _ = annotations.popLast()
+        if annotations.popLast() == nil {
+            annotations = cleared
+            cleared.removeAll()
+        }
         textAnnotationIndex = nil
     }
 
     func clear() {
+        if !annotations.isEmpty { cleared = annotations }
         annotations.removeAll()
         inProgress = nil
         textAnnotationIndex = nil
@@ -178,7 +185,8 @@ final class AnnotationController {
 
     func deleteBackward() {
         guard let textAnnotationIndex, annotations.indices.contains(textAnnotationIndex), annotations[textAnnotationIndex].tool == .text else {
-            undo()
+            _ = annotations.popLast()
+            textAnnotationIndex = nil
             return
         }
 

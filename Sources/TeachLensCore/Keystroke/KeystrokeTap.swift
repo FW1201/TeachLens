@@ -23,6 +23,12 @@ struct KeystrokeInput: Sendable {
     var flags: UInt64?
 }
 
+/// Marks the key presses TeachLens makes itself (Auto Typing), so they are not
+/// shown as the teacher's.
+enum InjectedKeys {
+    static let marker: Int64 = 0x5A495444
+}
+
 /// Input Monitoring permission, which a listen-only event tap needs.
 enum InputMonitoringPermission {
     static var isGranted: Bool { CGPreflightListenEventAccess() }
@@ -115,7 +121,7 @@ final class KeystrokeTap {
     }
 
     private func handle(_ raw: KeystrokeTapRawValues) {
-        guard let type = CGEventType(rawValue: raw.typeRaw) else { return }
+        guard !raw.injected, let type = CGEventType(rawValue: raw.typeRaw) else { return }
         let kind: KeystrokeInput.Kind
         switch type {
         case .tapDisabledByTimeout, .tapDisabledByUserInput:
@@ -175,6 +181,7 @@ struct KeystrokeTapRawValues: Sendable {
     var keyCode: Int
     var flags: UInt64
     var autorepeat: Bool
+    var injected: Bool
     var buttonNumber: Int
     var scrollLines: Double
     var scrollPoints: Double
@@ -187,6 +194,7 @@ struct KeystrokeTapRawValues: Sendable {
         keyCode = Int(event.getIntegerValueField(.keyboardEventKeycode))
         flags = event.flags.rawValue
         autorepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
+        injected = event.getIntegerValueField(.eventSourceUserData) == InjectedKeys.marker
         buttonNumber = Int(event.getIntegerValueField(.mouseEventButtonNumber))
         scrollLines = Double(event.getIntegerValueField(.scrollWheelEventDeltaAxis1))
         scrollPoints = event.getDoubleValueField(.scrollWheelEventPointDeltaAxis1)

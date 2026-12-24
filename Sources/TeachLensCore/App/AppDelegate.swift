@@ -12,6 +12,15 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     private var classItem: NSMenuItem?
     private var graphicalItem: NSMenuItem?
     private var isRecording = false
+    private var recordingPaused = false
+    private var recordingClock: Timer?
+    /// Stop and Pause, shown at the top of the menu during a recording.
+    private var recordingItems: [NSMenuItem] = []
+    private weak var pauseItem: NSMenuItem?
+    private var recordingElapsed: (() -> TimeInterval?)?
+    private let clipboardMenu = ClipboardNSMenu()
+    /// The display stays on during a class or a recording.
+    private let keepAwake = IdleSleepAssertion()
     private var onboarding: OnboardingController?
     /// What was showing before "Hide overlays", to bring it back.
     private var hiddenOverlays: (spotlight: Bool, captions: Bool)?
@@ -20,6 +29,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Rebuilds the status menu and Settings in the newly chosen language.
     private func applyLanguageChange() {
         guard let appController, let courseModeController else { return }
+        MainMenu.install()
         if let statusItem {
             NSStatusBar.system.removeStatusItem(statusItem)
         }
@@ -39,6 +49,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         TeachLensAppIcon.apply()
+        MainMenu.install()
 
         let settingsStore = UserDefaultsSettingsStore()
         let savedSettings = settingsStore.load()
@@ -107,6 +118,15 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         modeCoordinator.onToggleWhiteboard = { [weak whiteboardController] in
             whiteboardController?.toggle()
         }
+        whiteboardController.captureScreen = {
+            let chosen = PresentationDisplay.screen().flatMap(PresentationDisplay.displayID)
+            guard let display = displayManager.displays().first(where: { $0.id == chosen }) ?? displayManager.activeDisplay() else {
+                throw ScreenCaptureError.displayNotFound
+            }
+            return try await captureService.captureDisplay(display).image
+        }
+        CaptureResults.shared.addPictureToWhiteboard = { [weak whiteboardController] in whiteboardController?.addPicture($0) }
+        CaptureResults.shared.addTextToWhiteboard = { [weak whiteboardController] in whiteboardController?.addText($0) }
 
         let captionController = CaptionController()
         captionController.onHotkeyChange = { [weak hotkeyService] in
@@ -181,6 +201,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         classSession.onChange = { [weak self] inClass in self?.classStateChanged(inClass) }
         classSession.openCheck = { [weak self] in self?.appController?.openSettingsPane("Check") }
         classSession.isRecording = { [weak self] in self?.isRecording ?? false }
+        classSession.makeRecord = { ClassRecord(captions: captionController, whiteboard: whiteboardController) }
         self.classSession = classSession
 
         statusItem = makeStatusItem(controller: appController!, courseModes: courseModeController)
@@ -194,15 +215,28 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         modeCoordinator.onRecordingStateChanged = { [weak self, weak captionController] recording in
             self?.isRecording = recording
+            self?.recordingPaused = false
             self?.graphicalTools?.recording = recording
-            self?.updateRecordingIndicator(recording)
+            self?.updateRecordingIndicator()
+            self?.updateKeepAwake()
             captionController?.recordingStateChanged(recording)
             if !recording { self?.offerCaptionExport(captionController) }
         }
+        modeCoordinator.onRecordingPauseChanged = { [weak self] paused in
+            self?.recordingPaused = paused
+            self?.graphicalTools?.recordingPaused = paused
+            self?.updateRecordingIndicator()
+        }
+        recordingElapsed = { [weak modeCoordinator] in modeCoordinator?.recordingElapsed }
         hotkeyService.start()
         keystrokeController.start()
         spotlightController.start()
-        courseModeController.restoreLastMode()
+        let interrupted = classSession.restoreInterruptedClass()
+        if !interrupted { courseModeController.restoreLastMode() }
+        // After the notice about the class, if there is one.
+        DispatchQueue.main.asyncAfter(deadline: .now() + (interrupted ? 6 : 2)) { [weak modeCoordinator] in
+            MainActor.assumeIsolated { modeCoordinator?.remindOfUnsavedRecordings() }
+        }
 
         // On a fresh install, open the three-step guide so the user has a clear
         // entry point instead of a silent menu-bar-only launch (issue #21).
@@ -228,19 +262,55 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         SingleInstance.release()
     }
 
-    /// Swaps the menu-bar icon for a red record indicator while recording.
-    private func updateRecordingIndicator(_ recording: Bool) {
-        guard let button = statusItem?.button else { return }
-        if recording {
-            let config = NSImage.SymbolConfiguration(paletteColors: [.systemRed])
-            let image = NSImage(systemSymbolName: "record.circle.fill", accessibilityDescription: "Recording")?
-                .withSymbolConfiguration(config)
-            image?.size = NSSize(width: Self.menuBarIconGlyph, height: Self.menuBarIconGlyph)
-            button.image = image
-            button.contentTintColor = nil
-        } else {
+    /// While recording, the menu-bar icon turns into a red record (or orange
+    /// pause) sign with the recorded time next to it.
+    private func updateRecordingIndicator() {
+        guard let statusItem, let button = statusItem.button else { return }
+        for item in recordingItems { item.isHidden = !isRecording }
+        pauseItem?.title = recordingPaused ? L10n.t("Resume Recording", "繼續錄影") : L10n.t("Pause Recording", "暫停錄影")
+        pauseItem?.image = Self.menuSymbol(recordingPaused ? "play.circle" : "pause.circle")
+        recordingClock?.invalidate()
+        recordingClock = nil
+        guard isRecording else {
             button.image = Self.menuBarIcon()
+            button.title = button.image == nil ? "TeachLens" : ""
+            button.imagePosition = button.image == nil ? .noImage : .imageOnly
             button.contentTintColor = classSession?.inClass == true ? .systemGreen : nil
+            statusItem.length = NSStatusItem.squareLength
+            return
+        }
+        let config = NSImage.SymbolConfiguration(paletteColors: [recordingPaused ? .systemOrange : .systemRed])
+        let image = NSImage(systemSymbolName: recordingPaused ? "pause.circle.fill" : "record.circle.fill",
+                            accessibilityDescription: recordingPaused ? L10n.t("Recording paused", "錄影已暫停")
+                                : L10n.t("Recording", "錄影中"))?
+            .withSymbolConfiguration(config)
+        image?.size = NSSize(width: Self.menuBarIconGlyph, height: Self.menuBarIconGlyph)
+        button.image = image
+        button.contentTintColor = nil
+        button.imagePosition = .imageLeading
+        // Digits of one width, so the icons beside it stay put.
+        button.font = .monospacedDigitSystemFont(ofSize: NSFont.systemFontSize(for: .small), weight: .medium)
+        statusItem.length = NSStatusItem.variableLength
+        showRecordingTime()
+        guard !recordingPaused else { return }
+        let clock = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.showRecordingTime() }
+        }
+        RunLoop.main.add(clock, forMode: .common)
+        recordingClock = clock
+    }
+
+    private func showRecordingTime() {
+        guard let button = statusItem?.button, let elapsed = recordingElapsed?() else { return }
+        let text = " " + RecordingTimeline.text(elapsed)
+        if button.title != text { button.title = text }
+    }
+
+    private func updateKeepAwake() {
+        if isRecording || classSession?.inClass == true {
+            keepAwake.begin(reason: "TeachLens class or recording")
+        } else {
+            keepAwake.end()
         }
     }
 
@@ -261,6 +331,18 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         let menu = NSMenu()
+
+        let stopItem = NSMenuItem(title: L10n.t("Stop Recording", "停止錄影"),
+                                  action: #selector(AppController.toggleRecording), keyEquivalent: "")
+        stopItem.image = Self.menuSymbol("stop.circle")
+        let pauseItem = NSMenuItem(title: "", action: #selector(AppController.togglePauseRecording), keyEquivalent: "")
+        self.pauseItem = pauseItem
+        recordingItems = [stopItem, pauseItem, .separator()]
+        for item in recordingItems {
+            item.target = controller
+            item.isHidden = true
+            menu.addItem(item)
+        }
 
         let classItem = NSMenuItem(title: "", action: #selector(toggleClass(_:)), keyEquivalent: "")
         classItem.target = self
@@ -337,6 +419,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         toolsItem.image = Self.menuSymbol("wrench.and.screwdriver")
         toolsItem.submenu = tools
         menu.addItem(toolsItem)
+        let clipboardItem = NSMenuItem(title: L10n.t("Clipboard", "剪貼簿"), action: nil, keyEquivalent: "")
+        clipboardItem.image = Self.menuSymbol("doc.on.clipboard")
+        clipboardItem.submenu = clipboardMenu.makeMenu()
+        menu.addItem(clipboardItem)
         menu.addItem(.separator())
 
         let checkItem = NSMenuItem(title: L10n.t("Check & Test…", "總覽與測試…"),
@@ -359,6 +445,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         item.menu = menu
         statusItem = item
         classStateChanged(classSession?.inClass ?? false)
+        updateRecordingIndicator()
         return item
     }
 
@@ -379,8 +466,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             spotlight.setSpotlight(false)
             spotlight.setSuspended(true)
             captions.setEnabled(false)
+            let settings = UserDefaultsSettingsStore().load()
+            let keys = HotkeyConflicts.displayString(keyCode: settings.hideOverlaysHotKeyCode,
+                                                     modifiers: settings.hideOverlaysHotKeyModifiers)
             GlassToast.shared.show(symbol: "eye.slash", title: L10n.t("All overlays hidden", "已隱藏所有畫面提示"),
-                                   message: L10n.t("Press ⌃⌥⌘H again to bring them back.", "再按 ⌃⌥⌘H 恢復。"))
+                                   message: L10n.t("Press \(keys) again to bring them back.", "再按 \(keys) 恢復。"))
         }
     }
 
@@ -417,6 +507,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         if !isRecording {
             statusItem?.button?.contentTintColor = inClass ? .systemGreen : nil
         }
+        updateKeepAwake()
     }
 
     @objc private func toggleGraphicalTools(_ sender: NSMenuItem) {
@@ -474,9 +565,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             StatusMenuEntry(title: L10n.t("Draw", "畫筆"), action: #selector(AppController.activateDrawWithoutZoom), keyEquivalent: "", symbol: "pencil.tip"),
             StatusMenuEntry(title: L10n.t("Static Zoom", "靜態放大"), action: #selector(AppController.activateStaticZoom), keyEquivalent: "", symbol: "plus.magnifyingglass"),
             StatusMenuEntry(title: L10n.t("Live Zoom", "即時放大"), action: #selector(AppController.activateLiveZoom), keyEquivalent: "", symbol: "dot.viewfinder"),
+            StatusMenuEntry(title: L10n.t("Screenshot", "截圖"), action: #selector(AppController.captureRegion), keyEquivalent: "", symbol: "camera.viewfinder"),
+            StatusMenuEntry(title: L10n.t("Get Text and QR Codes", "擷取文字與 QR 碼"), action: #selector(AppController.recognizeText), keyEquivalent: "", symbol: "text.viewfinder"),
             StatusMenuEntry(title: L10n.t("Record Screen", "錄製螢幕"), action: #selector(AppController.toggleRecording), keyEquivalent: "", symbol: "record.circle"),
             StatusMenuEntry(title: L10n.t("Panorama Capture", "長截圖"), action: #selector(AppController.startPanorama), keyEquivalent: "", symbol: "rectangle.split.1x2"),
-            StatusMenuEntry(title: "DemoMirror", action: #selector(AppController.toggleDemoMirror), keyEquivalent: "", symbol: "rectangle.on.rectangle"),
+            StatusMenuEntry(title: L10n.t("Mirror Window (DemoMirror)", "鏡像視窗（DemoMirror）"), action: #selector(AppController.toggleDemoMirror), keyEquivalent: "", symbol: "rectangle.on.rectangle"),
             StatusMenuEntry(title: L10n.t("Break Timer", "休息計時器"), action: #selector(AppController.toggleBreakTimer), keyEquivalent: "", symbol: "timer"),
             StatusMenuEntry(title: L10n.t("Show Keystrokes", "顯示按鍵"), action: #selector(AppController.toggleKeystrokes), keyEquivalent: "", symbol: "command"),
             StatusMenuEntry(title: L10n.t("Spotlight", "聚光燈"), action: #selector(AppController.toggleSpotlight), keyEquivalent: "", symbol: "lightbulb"),
