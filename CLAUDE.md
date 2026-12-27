@@ -11,6 +11,8 @@ Read [`AGENTS.md`](AGENTS.md) first: build commands, code map and conventions.
 - 2026-12-27: beta.9 builds without warnings on a Mac (Xcode 27.3); self-tests pass, also under
   the thread, address and undefined-behavior sanitizers. A repair round followed (recordings kept
   when they stop early, frozen live zoom, settings layout); see the test report.
+- 2026-12-27: automated runs on the owner's Mac (virtual displays) covered recording, zoom, mirror,
+  text recognition, whiteboard and class flow; three fixes followed. See the end of the test report.
 - The features after beta.5 have still not been tested by hand. Say so when reporting.
 - Next round (approved, not started): C6 whiteboard redo, ellipse, move, duplicate page;
   C7 laser pointer and pen on the live screen.
