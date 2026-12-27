@@ -786,20 +786,7 @@ private struct CaptionBackground: ViewModifier {
         if reduceTransparency || !KeystrokeGlassSupport.isLiquidGlassAvailable {
             content.background(shape.fill(Color.black.opacity(0.75)))
         } else {
-            glass(content, shape: shape)
+            content.darkGlass(shape)
         }
-    }
-
-    @ViewBuilder
-    private func glass(_ content: Content, shape: RoundedRectangle) -> some View {
-        #if compiler(>=6.2)
-        if #available(macOS 26.0, *) {
-            content.glassEffect(.regular.tint(Color.black.opacity(0.5)), in: shape)
-        } else {
-            content.background(shape.fill(Color.black.opacity(0.75)))
-        }
-        #else
-        content.background(shape.fill(Color.black.opacity(0.75)))
-        #endif
     }
 }

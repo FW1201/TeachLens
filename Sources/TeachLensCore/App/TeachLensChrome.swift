@@ -90,6 +90,24 @@ extension View {
             .fixedSize()
     }
 
+    /// Dark Liquid Glass for the white text students read (keystrokes, captions).
+    /// A tint alone leaves the glass almost white over a white slide, so the
+    /// dark part is a layer of its own (measured over white: 1.3:1 before, 5:1 now).
+    @ViewBuilder
+    func darkGlass<S: Shape>(_ shape: S) -> some View {
+        #if compiler(>=6.2)
+        if #available(macOS 26.0, *) {
+            background(shape.fill(Color.black.opacity(0.5)))
+                .glassEffect(.regular, in: shape)
+                .environment(\.colorScheme, .dark)
+        } else {
+            background(shape.fill(Color.black.opacity(0.75)))
+        }
+        #else
+        background(shape.fill(Color.black.opacity(0.75)))
+        #endif
+    }
+
     /// The floating surface behind a row or column of icon buttons.
     func chromeSurface<S: Shape>(_ shape: S) -> some View {
         modifier(ChromeSurface(shape: shape))

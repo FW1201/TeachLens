@@ -338,23 +338,10 @@ struct KeystrokePillBackground: ViewModifier {
         if reduceTransparency || glass == .solid {
             Self.solid(content, scale: scale)
         } else if glass == .automatic && KeystrokeGlassSupport.isLiquidGlassAvailable {
-            Self.liquidGlass(content)
+            content.darkGlass(Capsule())
         } else {
             Self.frosted(content, scale: scale)
         }
-    }
-
-    @ViewBuilder
-    private static func liquidGlass(_ content: Content) -> some View {
-        #if compiler(>=6.2)
-        if #available(macOS 26.0, *) {
-            content.glassEffect(.regular.tint(Color.black.opacity(0.28)), in: Capsule())
-        } else {
-            content
-        }
-        #else
-        content
-        #endif
     }
 
     private static func solid(_ content: Content, scale: CGFloat) -> some View {
@@ -366,10 +353,11 @@ struct KeystrokePillBackground: ViewModifier {
 
     private static func frosted(_ content: Content, scale: CGFloat) -> some View {
         content
-            .background(Capsule().fill(Color.black.opacity(0.32)))
+            .background(Capsule().fill(Color.black.opacity(0.5)))
             .background(.ultraThinMaterial, in: Capsule())
             .overlay(Capsule().strokeBorder(Color.white.opacity(0.18), lineWidth: 1))
             .shadow(color: .black.opacity(0.22), radius: 14 * scale, y: 6 * scale)
+            .environment(\.colorScheme, .dark)
     }
 }
 
