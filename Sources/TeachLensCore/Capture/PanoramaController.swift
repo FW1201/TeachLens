@@ -225,18 +225,29 @@ final class PanoramaController {
             let frameBytes = configuration.width * configuration.height * 4
             var totalBytes = 0
 
-            @MainActor func appendFrameIfNew(_ frame: PanoramaStitcher.Frame) {
-                if frames.isEmpty || !PanoramaStitcher.isNearDuplicate(frames[frames.count - 1], frame) {
-                    frames.append(frame)
-                    totalBytes += frameBytes
-                    showHUD(captureText(frameCount: frames.count))
+            @MainActor func appendFrameIfNew(_ frame: PanoramaStitcher.Frame) async {
+                if let last = frames.last {
+                    if PanoramaStitcher.isNearDuplicate(last, frame) { return }
+                    if frames.count >= 2 {
+                        let first = frames[frames.count - 2]
+                        let redundant = await Task.detached(priority: .userInitiated) {
+                            PanoramaStitcher.isRedundant(last, between: first, and: frame)
+                        }.value
+                        if redundant {
+                            frames[frames.count - 1] = frame
+                            return
+                        }
+                    }
                 }
+                frames.append(frame)
+                totalBytes += frameBytes
+                showHUD(captureText(frameCount: frames.count))
             }
 
             while !stopRequested && frames.count < maxFrames && totalBytes + frameBytes <= maxFrameBytes {
                 let image = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
                 if let image, let frame = Self.makeFrame(from: image) {
-                    appendFrameIfNew(frame)
+                    await appendFrameIfNew(frame)
                 }
                 // Match Windows' ~16 ms cadence; duplicate filtering and memory
                 // caps keep the retained frame set bounded.
@@ -255,7 +266,7 @@ final class PanoramaController {
             if stopRequested && frames.count < maxFrames && totalBytes + frameBytes <= maxFrameBytes {
                 let image = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
                 if let image, let frame = Self.makeFrame(from: image) {
-                    appendFrameIfNew(frame)
+                    await appendFrameIfNew(frame)
                 }
             }
 

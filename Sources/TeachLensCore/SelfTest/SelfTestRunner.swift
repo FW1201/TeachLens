@@ -101,6 +101,7 @@ public enum SelfTestRunner {
         try testPanoramaSparseTallContentStitches()
         try testPanoramaStartupAxisRejectsHorizontalAlias()
         try testPanoramaLockedAxisRejectsShortFallback()
+        try testPanoramaKeepsWholePageOfText()
     }
 
     private static func testAppInfoVersionResolution() throws {
@@ -1377,6 +1378,67 @@ public enum SelfTestRunner {
         }
         try expect(blendedPixels == 0,
                    "Expected keep-first vertical seams (no blended intermediates); \(blendedPixels)/\(checked) blended")
+    }
+
+    /// Lines of text at a fixed distance, scrolled slowly, in steps and with a
+    /// slow end: every row of the page must be there once, from the very top to
+    /// the very bottom. Slow steps used to repeat a line, and the first step was
+    /// always left out.
+    private static func testPanoramaKeepsWholePageOfText() throws {
+        let width = 160, frameHeight = 200, lineHeight = 40, headerRows = 24
+        func shade(_ x: Int, _ docY: Int) -> UInt8 {
+            guard docY % lineHeight < 18 else { return 250 }
+            var hash = UInt32(x / 4) &* 747_796_405 &+ UInt32(docY / lineHeight) &* 2_891_336_453 &+ UInt32(docY % lineHeight / 5) &* 97
+            hash = ((hash >> ((hash >> 28) + 4)) ^ hash) &* 277_803_737
+            return (hash >> 22) & 3 == 0 ? 30 : 250
+        }
+        func makeFrame(topRow: Int, header: Bool) -> PanoramaStitcher.Frame {
+            var pixels = [UInt8](repeating: 255, count: width * frameHeight * 4)
+            for y in 0..<frameHeight {
+                for x in 0..<width {
+                    let value = header && y < headerRows ? UInt8(90 + (x * 7 + y * 3) % 40) : shade(x, topRow + y)
+                    let i = (y * width + x) * 4
+                    for channel in 0..<3 { pixels[i + channel] = value }
+                }
+            }
+            return PanoramaStitcher.Frame(width: width, height: frameHeight, pixels: pixels)
+        }
+        let scrolls: [(name: String, steps: [Int])] = [
+            ("slow", Array(repeating: 7, count: 24)),
+            ("one notch at a time", Array(repeating: 50, count: 13)),
+            ("slowing down", Array(repeating: [44, 30, 19, 11, 6, 3], count: 3).flatMap { $0 })
+        ]
+        for scroll in scrolls {
+            for header in [false, true] {
+                var top = 0
+                var all = [makeFrame(topRow: 0, header: header)]
+                for step in scroll.steps {
+                    top += step
+                    all.append(makeFrame(topRow: top, header: header))
+                }
+                // The same thinning as while capturing.
+                var kept: [PanoramaStitcher.Frame] = []
+                for frame in all {
+                    if kept.count >= 2, PanoramaStitcher.isRedundant(kept[kept.count - 1], between: kept[kept.count - 2], and: frame) {
+                        kept[kept.count - 1] = frame
+                    } else {
+                        kept.append(frame)
+                    }
+                }
+                if scroll.name == "slow" { try expect(kept.count < all.count / 3, "Expected slow scrolling to keep few pictures, kept \(kept.count) of \(all.count)") }
+                for frames in [all, kept] {
+                    let title = "\(scroll.name)\(header ? ", fixed header" : ""), \(frames.count) pictures"
+                    guard let page = PanoramaStitcher.stitch(frames: frames) else { throw SelfTestError.failure("Nothing stitched: \(title)") }
+                    try expect(page.height == top + frameHeight, "Expected the whole page (\(top + frameHeight) rows), got \(page.height): \(title)")
+                    let firstRow = header ? headerRows : 0
+                    let wrong = (firstRow..<page.height).filter { y in
+                        stride(from: 0, to: width, by: 6).contains { abs(Int(page.pixels[(y * width + $0) * 4]) - Int(shade($0, y))) > 40 }
+                    }
+                    // The seam blends up to three rows; nothing may repeat or go missing.
+                    try expect(wrong.count <= page.height / 50, "\(wrong.count) wrong rows of \(page.height): \(title)")
+                }
+            }
+        }
     }
 
     /// Captures often start before scrolling: a tiny pre-scroll jitter (mouse
