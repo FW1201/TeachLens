@@ -16,6 +16,8 @@ enum CaptureSelfTests {
         try testCountdownLength()
         try testShortcutNames()
         try testToolbarTools()
+        try testMissingPermissionIsExplained()
+        try testNoticeSize()
     }
 
     static func runAsync() async throws {
@@ -100,6 +102,13 @@ enum CaptureSelfTests {
     private static func testRecognizedText() throws {
         try expect(RecognizedText.joined("今天的課程\n從這裡開始\n\nThis is a sen-\r\ntence that\nends.")
             == "今天的課程從這裡開始\nThis is a sentence that ends.", "Broken lines should become paragraphs")
+        // macOS leaves Chinese characters out; a second reading puts them back.
+        try expect(RecognizedText.completed("閱讀理解方法", from: "閱讀理解的方法") == "閱讀理解的方法", "A lost character comes back")
+        try expect(RecognizedText.completed("閱讀是一種主動", from: "閱讀是一種主動的") == "閱讀是一種主動的", "Also at the end")
+        try expect(RecognizedText.completed("閱讀理解的方法", from: "閱讀理解方法") == "閱讀理解的方法", "Nothing is taken away")
+        try expect(RecognizedText.completed("閱讀理解方法", from: "閱讀理觧的方法") == "閱讀理解方法", "A different reading is ignored")
+        try expect(RecognizedText.completed("學生作品", from: "學生作品老師評語") == "學生作品", "The next column stays out")
+        try expect(RecognizedText.completed("Page 1", from: "Page 11") == "Page 1", "Only Chinese characters are added")
         try expect(RecognizedText.link(in: "報名：https://forms.gle/abc123。謝謝") == "https://forms.gle/abc123",
                    "A link inside Chinese text should be found")
         try expect(RecognizedText.link(in: "no link http://") == nil, "Half a link is no link")
@@ -215,4 +224,54 @@ enum CaptureSelfTests {
         guard let image = context.makeImage() else { throw SelfTestError.failure("No picture") }
         return image
     }
+
+    /// A notice is one or two lines high, never a tall column.
+    private static func testNoticeSize() throws {
+        func size(_ message: String?, _ action: String?) -> NSSize {
+            GlassToast.size(of: GlassToastContent(symbol: "checkmark", title: "錄影已儲存", message: message, tint: .green,
+                                                  actionTitle: action))
+        }
+        let short = size(nil, nil), long = size("到目前為止的內容都有保留，請檢查磁碟空間與螢幕連線。", nil)
+        try expect(short.height < 90 && short.width < 300, "A short notice stays small, not \(short)")
+        try expect(size("課堂.mp4", "顯示").height < 100, "A notice with a button stays low")
+        try expect(long.height > short.height && long.height < 130, "A long message takes a second line, not \(long)")
+        GlassToast.shared.show(symbol: "checkmark", title: "錄影已儲存", message: "課堂.mp4", action: GlassToast.Action(title: "顯示") {})
+        let window = NSApplication.shared.windows.first { $0.contentView is FirstClickHostingView<GlassToastView> }
+        window?.layoutIfNeeded()
+        GlassToast.shared.hide()
+        try expect(window.map { $0.frame.height < 100 } == true, "Its window is no larger, not \(String(describing: window?.frame))")
+    }
+
+    /// macOS asks for Screen Recording once; later a notice has to say it.
+    private static func testMissingPermissionIsExplained() throws {
+        let service = ScreenPermissionStub()
+        var notices = 0
+        func press() -> Bool { ScreenRecordingPrompt.ensureGranted(service) { _ in notices += 1 } }
+        try expect(!press() && service.requests == 1 && notices == 0, "The first time only macOS asks")
+        try expect(!press() && service.requests == 2 && notices == 1, "Later a notice says what is missing")
+        service.granted = true
+        try expect(press() && service.requests == 2 && notices == 1, "Nothing to say once it is allowed")
+    }
+}
+
+private final class ScreenPermissionStub: PermissionService {
+    var granted = false
+    var requests = 0
+
+    func currentState() -> PermissionState { PermissionState(screenCapture: PermissionStatus(isGranted: granted)) }
+    var hasRequestedScreenCapture: Bool { requests > 0 }
+    func requestScreenCaptureAccess() -> Bool {
+        requests += 1
+        return granted
+    }
+    func openSystemSettings() {}
+    func microphoneStatus() -> MicrophonePermission { .notDetermined }
+    func requestMicrophoneAccess(completion: (@MainActor @Sendable () -> Void)?) {}
+    func openMicrophoneSettings() {}
+    func speechRecognitionStatus() -> SpeechRecognitionPermission { .notDetermined }
+    func requestSpeechRecognitionAccess(completion: (@MainActor @Sendable () -> Void)?) {}
+    func openSpeechRecognitionSettings() {}
+    func cameraStatus() -> MicrophonePermission { .notDetermined }
+    func requestCameraAccess(completion: (@MainActor @Sendable () -> Void)?) {}
+    func openCameraSettings() {}
 }

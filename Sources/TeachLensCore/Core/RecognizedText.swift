@@ -30,6 +30,31 @@ enum RecognizedText {
         return first + " " + second
     }
 
+    /// Whether the text has Chinese characters, punctuation aside.
+    static func hasChinese(_ text: String) -> Bool { text.contains(where: isChinese) }
+
+    /// `line` with the Chinese characters that only `other`, a second reading
+    /// of the same line, has. When the two differ in any other way, or by more
+    /// than a few characters, `line` stays as it is.
+    static func completed(_ line: String, from other: String) -> String {
+        let added = other.count - line.count
+        guard added > 0, added <= max(1, line.count / 4) else { return line }
+        var rest = line[...]
+        for character in other {
+            if character == rest.first {
+                rest.removeFirst()
+            } else if !isChinese(character) {
+                return line
+            }
+        }
+        return rest.isEmpty ? other : line
+    }
+
+    private static func isChinese(_ character: Character) -> Bool {
+        guard let value = character.unicodeScalars.first?.value else { return false }
+        return (0x3400...0x9FFF).contains(value) || (0xF900...0xFAFF).contains(value) || (0x20000...0x3FFFF).contains(value)
+    }
+
     /// Chinese, Japanese and their punctuation need no space between lines.
     private static func isWide(_ character: Character) -> Bool {
         guard let value = character.unicodeScalars.first?.value else { return false }

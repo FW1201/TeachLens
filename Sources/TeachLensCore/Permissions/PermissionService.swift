@@ -27,6 +27,8 @@ struct PermissionState: Equatable {
 
 protocol PermissionService {
     func currentState() -> PermissionState
+    /// Whether TeachLens has asked before; macOS shows its question only once.
+    var hasRequestedScreenCapture: Bool { get }
     func requestScreenCaptureAccess() -> Bool
     func openSystemSettings()
     func microphoneStatus() -> MicrophonePermission
@@ -47,8 +49,13 @@ final class SystemPermissionService: PermissionService {
         )
     }
 
+    private static let requestedKey = "screenCaptureRequested"
+
+    var hasRequestedScreenCapture: Bool { UserDefaults.standard.bool(forKey: Self.requestedKey) }
+
     func requestScreenCaptureAccess() -> Bool {
-        CGRequestScreenCaptureAccess()
+        UserDefaults.standard.set(true, forKey: Self.requestedKey)
+        return CGRequestScreenCaptureAccess()
     }
 
     func openSystemSettings() {
@@ -128,17 +135,31 @@ final class SystemPermissionService: PermissionService {
     }
 }
 
-/// Shared gate for the required Screen Recording permission. Capture hotkeys use
-/// only the macOS permission prompt here; TeachLens's explanatory UI lives in the
-/// explicit Check Permissions command.
+/// Shared gate for the required Screen Recording permission. The first time,
+/// macOS asks by itself. It never asks again, so from then on a notice says why
+/// nothing happened.
 @MainActor
 enum ScreenRecordingPrompt {
     /// Returns true if Screen Recording is granted. Otherwise it asks macOS to
     /// request/register the permission and returns false.
     @discardableResult
-    static func ensureGranted(_ service: PermissionService) -> Bool {
+    static func ensureGranted(_ service: PermissionService,
+                              explain: @MainActor (PermissionService) -> Void = ScreenRecordingPrompt.explain) -> Bool {
         if service.currentState().screenCapture.isGranted { return true }
+        let askedBefore = service.hasRequestedScreenCapture
         _ = service.requestScreenCaptureAccess()
+        if askedBefore { explain(service) }
         return false
+    }
+
+    static func explain(_ service: PermissionService) {
+        GlassToast.shared.show(
+            symbol: "exclamationmark.triangle.fill",
+            title: L10n.t("Allow Screen Recording first", "請先允許「螢幕錄製」"),
+            message: L10n.t("Turn on TeachLens in System Settings, then reopen it.",
+                            "在系統設定開啟 TeachLens，再重新打開。"),
+            tint: .orange,
+            action: GlassToast.Action(title: L10n.t("Open Settings", "打開設定")) { service.openSystemSettings() },
+            duration: 8)
     }
 }

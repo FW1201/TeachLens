@@ -29,8 +29,7 @@ final class GlassToast {
         }
         let panel = self.panel ?? makePanel()
         panel.ignoresMouseEvents = action == nil
-        panel.contentView?.layoutSubtreeIfNeeded()
-        let size = panel.contentView?.fittingSize ?? NSSize(width: 320, height: 64)
+        let size = Self.size(of: model.content)
         let mouse = NSEvent.mouseLocation
         let screen = NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) }) ?? NSScreen.main
         if let visible = screen?.visibleFrame {
@@ -49,6 +48,17 @@ final class GlassToast {
             guard !Task.isCancelled else { return }
             self?.hide()
         }
+    }
+
+    /// The room a notice takes: as wide as its text on one line, up to the
+    /// limit in the view, and as high as the text is at that width.
+    static func size(of content: GlassToastContent) -> NSSize {
+        let model = GlassToastModel()
+        model.content = content
+        let view = GlassToastView(model: model)
+        let width = NSHostingView(rootView: view).fittingSize.width.rounded(.up)
+        let fitting = NSHostingController(rootView: view).sizeThatFits(in: NSSize(width: width, height: 400))
+        return NSSize(width: width, height: fitting.height.rounded(.up))
     }
 
     func hide() {
@@ -73,7 +83,11 @@ final class GlassToast {
         panel.hidesOnDeactivate = false
         panel.animationBehavior = .none
         TeacherWindows.register(panel)
-        panel.contentView = FirstClickHostingView(rootView: GlassToastView(model: model))
+        let view = FirstClickHostingView(rootView: GlassToastView(model: model))
+        // Otherwise the window grows to the height the text would have in its
+        // narrowest column: the notice hangs low and blocks clicks around it.
+        view.sizingOptions = []
+        panel.contentView = view
         self.panel = panel
         return panel
     }
@@ -95,7 +109,7 @@ final class GlassToastModel: ObservableObject {
     var action: @MainActor () -> Void = {}
 }
 
-private struct GlassToastView: View {
+struct GlassToastView: View {
     @ObservedObject var model: GlassToastModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
