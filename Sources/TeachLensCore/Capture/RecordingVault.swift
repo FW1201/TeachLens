@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 
 /// Where a recording stays until the teacher saves or discards it, so that a
@@ -42,6 +43,14 @@ struct RecordingVault: Sendable {
             }
             .sorted { $0.date > $1.date }
             .map(\.url)
+    }
+
+    /// Whether a movie file, finished or not, has pictures to watch.
+    static func isPlayable(_ url: URL) async -> Bool {
+        let asset = AVURLAsset(url: url)
+        guard let tracks = try? await asset.loadTracks(withMediaType: .video), !tracks.isEmpty,
+              let duration = try? await asset.load(.duration) else { return false }
+        return duration.isNumeric && duration.seconds > 0
     }
 
     /// Free space for new recordings, or nil when it can't be read.

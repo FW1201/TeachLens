@@ -500,7 +500,7 @@ final class SnipDictationSession {
             relay.receive(result: result, error: error)
         }
 
-        captureQueue.async { [capture, sampleQueue] in
+        captureQueue.async { [weak self, capture, sampleQueue] in
             let failure = capture.start(
                 deviceID: deviceID,
                 audioOutput: audioOutput,

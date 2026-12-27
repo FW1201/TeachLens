@@ -96,6 +96,7 @@ final class DemoMirrorController {
     private var isSelecting = false
 
     private var stream: SCStream?
+    private var streamStop: StreamStopObserver?
     private var streamOutput: DemoMirrorStreamOutput?
     private var teacherWindows: TeacherWindowFilter? { didSet { if teacherWindows !== oldValue { oldValue?.stop() } } }
     private let sampleQueue = DispatchQueue(label: "com.teachlens.demomirror")
@@ -194,6 +195,7 @@ final class DemoMirrorController {
         teacherWindows = nil
         let activeStream = stream
         stream = nil
+        streamStop = nil
         streamOutput = nil
         if let activeStream {
             Task { try? await activeStream.stopCapture() }
@@ -371,7 +373,12 @@ final class DemoMirrorController {
             sourceRect = cropRect
         }
 
-        let newStream = SCStream(filter: filter, configuration: configuration, delegate: nil)
+        // A capture ended by macOS would leave a frozen picture on the projector.
+        let newStop = StreamStopObserver { [weak self] _ in
+            guard let self, self.isActive else { return }
+            self.stop()
+        }
+        let newStream = SCStream(filter: filter, configuration: configuration, delegate: newStop)
         let output = DemoMirrorStreamOutput { [weak self] frame in
             self?.mirrorImageView?.show(frame)
         }
@@ -385,6 +392,7 @@ final class DemoMirrorController {
         }
 
         stream = newStream
+        streamStop = newStop
         streamOutput = output
         isActive = true
 

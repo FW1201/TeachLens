@@ -120,6 +120,22 @@ final class TeacherWindowFilter {
     }
 }
 
+/// Hears when macOS ends a capture by itself: a display was unplugged, the
+/// permission was withdrawn, or the teacher stopped sharing in the menu bar.
+/// SCStream doesn't keep its delegate, so whoever owns the stream must.
+final class StreamStopObserver: NSObject, SCStreamDelegate, Sendable {
+    private let onStop: @MainActor @Sendable (_ byUser: Bool) -> Void
+
+    init(onStop: @escaping @MainActor @Sendable (_ byUser: Bool) -> Void) {
+        self.onStop = onStop
+    }
+
+    func stream(_ stream: SCStream, didStopWithError error: Error) {
+        let byUser = (error as? SCStreamError)?.code == .userStopped
+        Task { @MainActor [onStop] in onStop(byUser) }
+    }
+}
+
 enum ScreenCaptureError: LocalizedError {
     case displayNotFound
     case imageCreationFailed

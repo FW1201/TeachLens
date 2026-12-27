@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 
 /// Self-tests for captures, recordings, the clipboard and the class clock.
 @MainActor
@@ -15,6 +16,10 @@ enum CaptureSelfTests {
         try testCountdownLength()
         try testShortcutNames()
         try testToolbarTools()
+    }
+
+    static func runAsync() async throws {
+        try await testUnfinishedRecordingIsKept()
     }
 
     private static func expect(_ condition: Bool, _ message: String) throws {
@@ -50,6 +55,46 @@ enum CaptureSelfTests {
         try Data(count: 10).write(to: second)
         try expect(vault.leftovers().map(\.lastPathComponent) == ["Lesson.mov"],
                    "Unsaved recordings should be found again, without empty files")
+    }
+
+    /// A recording that was never finished, because the disk filled up or
+    /// TeachLens quit, must still play up to its last finished piece.
+    private static func testUnfinishedRecordingIsKept() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("TeachLensVault-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = try RecordingVault(folder: folder).newFile(named: "Lesson", extension: "mov")
+
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+        writer.movieFragmentInterval = CMTime(value: 1, timescale: 1)
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 160, AVVideoHeightKey: 90
+        ])
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: nil)
+        writer.add(input)
+        writer.startWriting()
+        writer.startSession(atSourceTime: .zero)
+        var created: CVPixelBuffer?
+        CVPixelBufferCreate(nil, 160, 90, kCVPixelFormatType_32BGRA,
+                            [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &created)
+        guard let picture = created else { throw SelfTestError.failure("No test picture") }
+        func append(_ tenths: CMTimeValue) async throws {
+            for _ in 0..<500 where !input.isReadyForMoreMediaData { try await Task.sleep(nanoseconds: 5_000_000) }
+            adaptor.append(picture, withPresentationTime: CMTime(value: tenths, timescale: 10))
+        }
+        for tenths in 0..<CMTimeValue(50) { try await append(tenths) }
+        // The pieces reach the disk a moment later.
+        var kept = false
+        for _ in 0..<100 where !kept {
+            kept = await RecordingVault.isPlayable(url)
+            if !kept { try await Task.sleep(nanoseconds: 50_000_000) }
+        }
+        try expect(kept && writer.status == .writing, "Recording: an unfinished recording must stay playable")
+        writer.cancelWriting()
+
+        let broken = folder.appendingPathComponent("Broken.mov")
+        try Data(count: 60_000).write(to: broken)
+        let brokenPlays = await RecordingVault.isPlayable(broken)
+        try expect(!brokenPlays, "Recording: a file without pictures is not a recording")
     }
 
     private static func testRecognizedText() throws {

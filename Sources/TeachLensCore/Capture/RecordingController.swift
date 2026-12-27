@@ -44,13 +44,19 @@ private final class RecordingEngine: @unchecked Sendable {
     private var lastVideoPresentationTime: CMTime?
     private var lastVideoDuration = recordingSyntheticFrameDuration
     private var finished = false
+    private var reportedFailure = false
+    /// Called once when the movie can no longer be written, for example
+    /// because the disk is full.
+    private let onFailure: @Sendable () -> Void
     private var timeline = RecordingTimeline(startedAt: 0)
     /// The newest picture that arrived during a pause. It opens the next part,
     /// because a still screen sends no new picture when recording resumes.
     private var heldFrame: SampleBufferBox?
 
-    init(url: URL, width: Int, height: Int, systemAudio: Bool, microphone: Bool) throws {
+    init(url: URL, width: Int, height: Int, systemAudio: Bool, microphone: Bool,
+         onFailure: @escaping @Sendable () -> Void) throws {
         self.url = url
+        self.onFailure = onFailure
         self.width = width
         self.height = height
         writer = try AVAssetWriter(outputURL: url, fileType: .mov)
@@ -117,7 +123,10 @@ private final class RecordingEngine: @unchecked Sendable {
 
     func appendVideo(_ box: SampleBufferBox) {
         queue.async {
-            guard !self.finished, self.writer.status == .writing else { return }
+            guard !self.finished, self.writer.status == .writing else {
+                self.reportFailureIfNeeded()
+                return
+            }
             guard let movieTime = self.movieTime(for: CMSampleBufferGetPresentationTimeStamp(box.buffer)) else {
                 self.heldFrame = box
                 return
@@ -189,10 +198,16 @@ private final class RecordingEngine: @unchecked Sendable {
         }
     }
 
+    private func reportFailureIfNeeded() {
+        guard writer.status == .failed, !finished, !reportedFailure else { return }
+        reportedFailure = true
+        onFailure()
+    }
+
     func finish(completion: @escaping @Sendable (URL?) -> Void) {
         queue.async {
             guard !self.finished, self.writer.status == .writing else {
-                self.writeFallbackMovie(completion: completion)
+                self.keepWhatWasWritten(completion: completion)
                 return
             }
             self.finished = true
@@ -207,7 +222,7 @@ private final class RecordingEngine: @unchecked Sendable {
                 if self.writer.status == .completed {
                     completion(url)
                 } else {
-                    self.writeFallbackMovie(completion: completion)
+                    self.keepWhatWasWritten(completion: completion)
                 }
             }
         }
@@ -498,6 +513,18 @@ private final class RecordingEngine: @unchecked Sendable {
         return context.makeImage()
     }
 
+    /// After a failure the file still plays up to the last finished piece, so
+    /// it is replaced only when there is nothing to watch in it.
+    private func keepWhatWasWritten(completion: @escaping @Sendable (URL?) -> Void) {
+        Task {
+            if await RecordingVault.isPlayable(self.url) {
+                completion(self.url)
+            } else {
+                self.queue.async { self.writeFallbackMovie(completion: completion) }
+            }
+        }
+    }
+
     private func writeFallbackMovie(completion: @escaping @Sendable (URL?) -> Void) {
         try? FileManager.default.removeItem(at: url)
         do {
@@ -621,6 +648,7 @@ final class RecordingController {
     var onWillShowSaveDialog: (() -> Void)?
 
     private var stream: SCStream?
+    private var streamStop: StreamStopObserver?
     private var streamOutput: RecordingStreamOutput?
     private var teacherWindows: TeacherWindowFilter? { didSet { if teacherWindows !== oldValue { oldValue?.stop() } } }
     private var micOutput: RecordingMicOutput?
@@ -842,12 +870,17 @@ final class RecordingController {
             width: pixelWidth,
             height: pixelHeight,
             systemAudio: wantsSystemAudio,
-            microphone: wantsMic
+            microphone: wantsMic,
+            onFailure: { [weak self] in
+                Task { @MainActor in self?.stopEarly(url: url, byUser: false) }
+            }
         )
         await engine.startWriting()
         self.engine = engine
 
-        let stream = SCStream(filter: filter, configuration: configuration, delegate: nil)
+        let streamStop = StreamStopObserver { [weak self] byUser in self?.stopEarly(url: url, byUser: byUser) }
+        self.streamStop = streamStop
+        let stream = SCStream(filter: filter, configuration: configuration, delegate: streamStop)
         let output = RecordingStreamOutput(engine: engine)
         try stream.addStreamOutput(output, type: .screen, sampleHandlerQueue: sampleQueue)
         if wantsSystemAudio {
@@ -880,6 +913,22 @@ final class RecordingController {
         self.micOutput = micOut
     }
 
+    /// The recording at `url` can't go on: macOS ended the capture (a display
+    /// was unplugged, sharing was stopped in the menu bar) or the disk is full.
+    /// Finish it now, so the teacher isn't left with a clock that still runs.
+    private func stopEarly(url: URL, byUser: Bool) {
+        guard isRecording, !isStoppingRecording, engine?.url == url else { return }
+        if !byUser {
+            GlassToast.shared.show(
+                symbol: "exclamationmark.triangle.fill",
+                title: L10n.t("Recording stopped early", "錄影提早停止"),
+                message: L10n.t("Everything up to here is kept. Check the disk space and the display.",
+                                "到目前為止的內容都有保留，請檢查磁碟空間與螢幕連線。"),
+                tint: .orange, duration: 8)
+        }
+        stop()
+    }
+
     private func stop() {
         guard isRecording, !isStoppingRecording else { return }
         isStoppingRecording = true
@@ -895,6 +944,7 @@ final class RecordingController {
         let recordingDisplay = self.recordingDisplay
         let recordingSourceRect = self.recordingSourceRect
         self.stream = nil
+        self.streamStop = nil
         self.streamOutput = nil
         teacherWindows = nil
         self.recordingDisplay = nil
@@ -1178,6 +1228,7 @@ final class RecordingController {
         captureSession = nil
         micOutput = nil
         stream = nil
+        streamStop = nil
         streamOutput = nil
         teacherWindows = nil
         engine = nil

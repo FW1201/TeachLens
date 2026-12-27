@@ -237,7 +237,7 @@ final class ModeCoordinator {
         }
 
         isActivating = true
-        Task { @MainActor in
+        Task { @MainActor [self] in
             defer { isActivating = false }
             do {
                 let frame = try await captureService.captureDisplay(display)
@@ -287,7 +287,7 @@ final class ModeCoordinator {
         }
 
         isActivating = true
-        Task { @MainActor in
+        Task { @MainActor [self] in
             var session: LiveCaptureSession?
             do {
                 // Capture one still frame for the initial display, then let the
@@ -319,10 +319,14 @@ final class ModeCoordinator {
                 // Start streaming live frames into the overlay. The stream
                 // excludes the overlay window so it is never captured back
                 // into itself.
-                let stream = LiveCaptureSession { [weak self] frame in
+                let stream = LiveCaptureSession(onStop: { [weak self] in
+                    // Without new pictures the overlay would freeze over the screen.
+                    guard let self, self.liveCaptureSession != nil else { return }
+                    self.exitActiveMode()
+                }, frameHandler: { [weak self] frame in
                     guard let self, self.mode == .liveZoom || self.isExiting else { return }
                     self.overlayController.updateLiveFrame(frame)
-                }
+                })
                 session = stream
                 liveCaptureSession = stream
                 guard let overlay = overlayController.overlayWindowNumber else { return }
@@ -374,7 +378,7 @@ final class ModeCoordinator {
         }
 
         isActivating = true
-        Task { @MainActor in
+        Task { @MainActor [self] in
             defer { isActivating = false }
             do {
                 let frame = try await captureService.captureDisplay(display)
@@ -551,7 +555,7 @@ final class ModeCoordinator {
         guard !isActivating, !isSnipping else { return }
         let settings = settingsStore.load()
         isActivating = true
-        Task { @MainActor in
+        Task { @MainActor [self] in
             defer { isActivating = false }
             do {
                 try await breakTimerController.begin(settings: settings) { [weak self] in

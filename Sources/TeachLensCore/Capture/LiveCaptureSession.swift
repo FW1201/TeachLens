@@ -18,11 +18,15 @@ struct LiveFrame: @unchecked Sendable {
 /// back into itself.
 final class LiveCaptureSession: NSObject, SCStreamOutput, @unchecked Sendable {
     private var stream: SCStream?
+    private let streamStop: StreamStopObserver
     private let sampleQueue = DispatchQueue(label: "com.teachlens.livecapture")
     private let frameHandler: @MainActor (LiveFrame) -> Void
 
-    /// - Parameter frameHandler: invoked on the main actor with each new frame.
-    init(frameHandler: @escaping @MainActor (LiveFrame) -> Void) {
+    /// - Parameters:
+    ///   - onStop: invoked when macOS ends the capture by itself.
+    ///   - frameHandler: invoked on the main actor with each new frame.
+    init(onStop: @escaping @MainActor @Sendable () -> Void, frameHandler: @escaping @MainActor (LiveFrame) -> Void) {
+        streamStop = StreamStopObserver { _ in onStop() }
         self.frameHandler = frameHandler
         super.init()
     }
@@ -52,7 +56,7 @@ final class LiveCaptureSession: NSObject, SCStreamOutput, @unchecked Sendable {
         configuration.queueDepth = 5
         configuration.minimumFrameInterval = CMTime(value: 1, timescale: 60)
 
-        let stream = SCStream(filter: filter, configuration: configuration, delegate: nil)
+        let stream = SCStream(filter: filter, configuration: configuration, delegate: streamStop)
         try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: sampleQueue)
         try await stream.startCapture()
         self.stream = stream

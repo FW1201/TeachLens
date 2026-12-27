@@ -27,6 +27,11 @@ private final class FlippedBackgroundHostView: NSView {
 
 @MainActor
 public enum SelfTestRunner {
+    /// The tests that wait for the system, run after `run()`.
+    public static func runAsync() async throws {
+        try await CaptureSelfTests.runAsync()
+    }
+
     public static func run() throws {
         try testAppInfoVersionResolution()
         try KeystrokeSelfTests.run()

@@ -360,12 +360,14 @@ private final class BreakTimerView: NSView {
             playedSoundAtZero = true
             if !settings.breakSoundFile.isEmpty {
                 do {
-                    try userSelectedResourceAccess.withAccess(
+                    let played = try userSelectedResourceAccess.withAccess(
                         to: .breakSound,
                         legacyPath: settings.breakSoundFile
                     ) { url in
-                        NSSound(contentsOf: url, byReference: false)?.play()
+                        NSSound(contentsOf: url, byReference: false)?.play() ?? false
                     }
+                    // An unreadable sound file must not end the break silently.
+                    if !played { NSSound.beep() }
                 } catch {
                     NSSound.beep()
                 }

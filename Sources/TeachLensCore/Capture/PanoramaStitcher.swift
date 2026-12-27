@@ -688,6 +688,9 @@ public enum PanoramaStitcher {
             }
         }
 
+        // The scoring below runs on several threads and only reads these.
+        let prevMask = prevGradient, curMask = curGradient
+
         // Scan most of the frame so fast scrolls (where the true shift exceeds a
         // small window) find the global minimum instead of locking a small
         // harmonic alias that stacks near-identical bands.
@@ -704,7 +707,7 @@ public enum PanoramaStitcher {
         let fixedOverlayRows = ignoreTopRows + ignoredBottomRows
         let effectiveContentRows = max(1, h - fixedOverlayRows)
 
-        func score(dx: Int, dy: Int, useGradientMask: Bool) -> Double? {
+        @Sendable func score(dx: Int, dy: Int, useGradientMask: Bool) -> Double? {
             let x0 = max(margin, -dx)
             let x1 = min(w - margin, w - dx)
             let y0 = max(max(max(margin, -dy), ignoreTopRows), ignoreTopRows - dy)
@@ -716,8 +719,8 @@ public enum PanoramaStitcher {
             var samples = 0
             prev.withUnsafeBufferPointer { pp in
                 cur.withUnsafeBufferPointer { pc in
-                    prevGradient.withUnsafeBufferPointer { pg in
-                        curGradient.withUnsafeBufferPointer { cg in
+                    prevMask.withUnsafeBufferPointer { pg in
+                        curMask.withUnsafeBufferPointer { cg in
                             var y = y0
                             while y < y1 {
                                 let curRow = y * w
@@ -752,7 +755,9 @@ public enum PanoramaStitcher {
             guard bounds.lo <= bounds.hi else { return nil }
             let span = bounds.hi - bounds.lo + 1
             var scores = [Double](repeating: Double.greatestFiniteMagnitude, count: span)
-            scores.withUnsafeMutableBufferPointer { buf in
+            scores.withUnsafeMutableBufferPointer { buffer in
+                // Each iteration writes only its own index.
+                nonisolated(unsafe) let buf = buffer
                 DispatchQueue.concurrentPerform(iterations: span) { i in
                     let dy = bounds.lo + i
                     if dy == 0 { return }
@@ -777,7 +782,9 @@ public enum PanoramaStitcher {
             guard bounds.lo <= bounds.hi else { return nil }
             let span = bounds.hi - bounds.lo + 1
             var scores = [Double](repeating: Double.greatestFiniteMagnitude, count: span)
-            scores.withUnsafeMutableBufferPointer { buf in
+            scores.withUnsafeMutableBufferPointer { buffer in
+                // Each iteration writes only its own index.
+                nonisolated(unsafe) let buf = buffer
                 DispatchQueue.concurrentPerform(iterations: span) { i in
                     let dx = bounds.lo + i
                     if dx == 0 { return }
@@ -1171,7 +1178,7 @@ public enum PanoramaStitcher {
         // frame's luma is needed as the alignment reference.
         // The first captured frame is a warm-up (soft/blurry); skip it so the
         // panorama top is sharp. Base on the second frame.
-        var startIndex = frames.count > 12 ? 1 : 0
+        let startIndex = frames.count > 12 ? 1 : 0
         var referenceLuma = luma(frames[startIndex])
         var referenceConstantFraction = constantContentFraction(referenceLuma, w, h)
         var composedIndices = [startIndex]
@@ -1379,9 +1386,13 @@ public enum PanoramaStitcher {
                                 originX: Int, originY: Int,
                                 axis: Axis, step: (x: Int, y: Int), feather: Int,
                                 suppressTopRows: Int, suppressBottomRows: Int = 0) {
-        src.withUnsafeBufferPointer { ps in
-            dst.withUnsafeMutableBufferPointer { pd in
-                written.withUnsafeMutableBufferPointer { pw in
+        src.withUnsafeBufferPointer { source in
+            dst.withUnsafeMutableBufferPointer { canvas in
+                written.withUnsafeMutableBufferPointer { mask in
+                    // Each iteration reads and writes only its own canvas row.
+                    nonisolated(unsafe) let ps = source
+                    nonisolated(unsafe) let pd = canvas
+                    nonisolated(unsafe) let pw = mask
                     DispatchQueue.concurrentPerform(iterations: srcH) { y in
                         if y < suppressTopRows { return }
                         if suppressBottomRows > 0 && y >= srcH - suppressBottomRows { return }

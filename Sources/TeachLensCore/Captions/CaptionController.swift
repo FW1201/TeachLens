@@ -613,6 +613,8 @@ final class CaptionController: NSObject, NSMenuItemValidation {
 
     private static func dateStamp() -> String {
         let f = DateFormatter()
+        // Without it the year follows the Mac's calendar (115 in the Minguo one).
+        f.locale = Locale(identifier: "en_US_POSIX")
         f.dateFormat = "yyyy-MM-dd HH.mm"
         return f.string(from: Date())
     }
