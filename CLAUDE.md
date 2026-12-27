@@ -2,13 +2,16 @@
 
 Read [`AGENTS.md`](AGENTS.md) first: build commands, code map and conventions.
 
-## Status (2026-12-24)
+## Status (2026-12-27)
 
 - `VERSION` is **`1.3.0-beta.9`**. It contains the repair round (beta.6 to beta.8, never
   released separately) and the owner-approved list A1–A12, B1–B7, C1–C5: safe recordings with
   pause, capture card and history, text and QR recognition, saved texts, whiteboard paste, pen
   palette, end-of-class save, class countdown controls. Latest release: beta.5.
-- Nothing after beta.5 has been tested on a Mac yet. Say so when reporting.
+- 2026-12-27: beta.9 builds without warnings on a Mac (Xcode 27.3); self-tests pass, also under
+  the thread, address and undefined-behavior sanitizers. A repair round followed (recordings kept
+  when they stop early, frozen live zoom, settings layout); see the test report.
+- The features after beta.5 have still not been tested by hand. Say so when reporting.
 - Next round (approved, not started): C6 whiteboard redo, ellipse, move, duplicate page;
   C7 laser pointer and pen on the live screen.
 - Work branch: `claude/kind-wright-s320u2`, restarted from `main` after each merge.

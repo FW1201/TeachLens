@@ -17,6 +17,7 @@ A native macOS menu-bar app (Swift 6, SwiftUI + AppKit, macOS 14+) for online te
 ## Build and test
 
 - macOS only: `swift build` and `swift run TeachLensSelfTest` (all self-tests).
+- `plugin for module 'SwiftUIMacros' not found` means `xcode-select` points at the Command Line Tools (installing Homebrew does this). Prefix commands with `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`.
 - Package a dev app: `TEACHLENS_VERSION="$(cat VERSION)" zsh Scripts/build-app.sh release`, which builds `.build/TeachLens (Dev).app`.
 - CI (`.github/workflows/build.yml`) runs on macOS 26 only (the app still targets macOS 14+). Each run produces a DMG artifact named `TeachLens-Dev-dmg-<os>`.
 - `VERSION` drives releases. A suffix such as `-beta.N` publishes a GitHub pre-release (`.github/workflows/release.yml`).
