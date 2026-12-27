@@ -114,6 +114,12 @@ rm -rf "$APP_PATH"
 mkdir -p "$APP_PATH/Contents/MacOS" "$APP_PATH/Contents/Resources"
 
 cp "$BIN_DIR/TeachLens" "$APP_PATH/Contents/MacOS/TeachLens"
+# `swift build` may record the deployment target (14.0) as the SDK version, and
+# macOS 26 and later then draw buttons, switches and title bars in the older
+# style. Record the SDK the app was really built with; signing comes later.
+SDK_VERSION="$(xcrun --sdk macosx --show-sdk-version)"
+xcrun vtool -set-build-version macos 14.0 "$SDK_VERSION" -replace \
+    -output "$APP_PATH/Contents/MacOS/TeachLens" "$APP_PATH/Contents/MacOS/TeachLens" 2>/dev/null
 # Copy the SwiftPM-generated resources directly into Contents/Resources.
 # A code-signed .app may only contain Contents/ at its root, so the nested
 # TeachLens_TeachLensCore.bundle cannot live at the app root (codesign fails

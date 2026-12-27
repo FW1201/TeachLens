@@ -477,6 +477,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTableViewDat
         let scrollView = NSScrollView()
         scrollView.documentView = tableView
         scrollView.hasVerticalScroller = true
+        scrollView.autohidesScrollers = true
         scrollView.drawsBackground = false
         scrollView.automaticallyAdjustsContentInsets = true
 
