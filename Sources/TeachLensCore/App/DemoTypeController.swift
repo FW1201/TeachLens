@@ -455,8 +455,8 @@ final class DemoTypeController {
         if CGPreflightPostEventAccess(), keys.start() { return keys }
         CGRequestPostEventAccess()
         GlassToast.shared.show(
-            symbol: "accessibility", title: L10n.t("Auto Typing needs Accessibility", "自動打字需要「輔助使用」權限"),
-            message: L10n.t("Turn on TeachLens there, then try again.", "請在系統設定開啟 TeachLens，再試一次。"),
+            symbol: "accessibility", title: L10n.t("Auto Typing needs a permission", "自動打字需要你的允許"),
+            message: Self.permissionMessage(),
             tint: .orange,
             action: GlassToast.Action(title: L10n.t("Open Settings", "打開設定")) {
                 if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
@@ -465,6 +465,17 @@ final class DemoTypeController {
             },
             duration: 8)
         return nil
+    }
+
+    /// macOS 27 gave the Accessibility permission a new name, and lists only
+    /// the apps that already have it, so TeachLens has to be added there. A
+    /// running app does not notice the new permission, so it has to be reopened.
+    static func permissionMessage(renamed: Bool = ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27) -> String {
+        renamed
+            ? L10n.t("In System Settings, add TeachLens to “System & App Protection Override” (formerly Accessibility), then reopen TeachLens.",
+                     "請在系統設定的「覆蓋系統與App防護」（原「輔助使用」）按「＋」加入 TeachLens，再重新打開 TeachLens。")
+            : L10n.t("Turn on TeachLens under Accessibility in System Settings, then reopen it.",
+                     "請在系統設定的「輔助使用」開啟 TeachLens，再重新打開 TeachLens。")
     }
 
     private func type(_ string: String) {
