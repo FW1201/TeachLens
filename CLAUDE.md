@@ -13,6 +13,9 @@ Read [`AGENTS.md`](AGENTS.md) first: build commands, code map and conventions.
   when they stop early, frozen live zoom, settings layout); see the test report.
 - 2026-12-27: automated runs on the owner's Mac (virtual displays) covered recording, zoom, mirror,
   text recognition, whiteboard and class flow; three fixes followed. See the end of the test report.
+- 2026-12-27: a second round covered screenshots, panorama, recording sound, captions, screen sharing
+  and the menus; fixes: panorama joining, dark glass behind keystrokes and captions, permission notices.
+  Keystroke display, Auto Typing, saving through the save dialogs and the toolbar by mouse were skipped.
 - The features after beta.5 have still not been tested by hand. Say so when reporting.
 - Next round (approved, not started): C6 whiteboard redo, ellipse, move, duplicate page;
   C7 laser pointer and pen on the live screen.
