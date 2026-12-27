@@ -174,18 +174,7 @@ struct KeystrokeSettingsPane: View {
             }
             Section {
                 LabeledContent(L10n.t("Show/hide shortcut", "開關快捷鍵")) {
-                    Button(recorder.isRecording
-                           ? L10n.t("Press a shortcut…", "請按快捷鍵…")
-                           : HotkeyConflicts.displayString(keyCode: draft.toggleKeyCode, modifiers: draft.toggleModifiers)) {
-                        if recorder.isRecording {
-                            recorder.stop()
-                        } else {
-                            recorder.start { keyCode, modifiers in
-                                draft.toggleKeyCode = keyCode
-                                draft.toggleModifiers = modifiers
-                            }
-                        }
-                    }
+                    ShortcutButton(recorder: recorder, keyCode: $draft.toggleKeyCode, modifiers: $draft.toggleModifiers)
                 }
                 if let conflict = HotkeyConflicts.conflict(
                     keyCode: draft.toggleKeyCode,
@@ -275,6 +264,29 @@ final class ShortcutRecorder: ObservableObject {
         }
         monitor = nil
         isRecording = false
+    }
+}
+
+/// "[⌨ ⌃0]", matching `HotKeyRow` in the tool panes. Click to record, click again or press Esc to stop.
+struct ShortcutButton: View {
+    @ObservedObject var recorder: ShortcutRecorder
+    @Binding var keyCode: Int
+    @Binding var modifiers: UInt
+
+    var body: some View {
+        Button {
+            if recorder.isRecording {
+                recorder.stop()
+            } else {
+                recorder.start { keyCode = $0; modifiers = $1 }
+            }
+        } label: {
+            Label(recorder.isRecording
+                  ? L10n.t("Type shortcut… (Esc cancels)", "請按快捷鍵…（Esc 取消）")
+                  : HotkeyConflicts.displayString(keyCode: keyCode, modifiers: modifiers),
+                  systemImage: recorder.isRecording ? "record.circle" : "keyboard")
+                .frame(minWidth: 110)
+        }
     }
 }
 

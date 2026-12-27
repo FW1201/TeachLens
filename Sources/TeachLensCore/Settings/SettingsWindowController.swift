@@ -35,7 +35,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTableViewDat
     private let spotlightController: SpotlightController?
     private let teaching: TeachingControllers?
 
-    private static let contentWidth: CGFloat = 540
+    static let contentWidth: CGFloat = 540
     private static let panelHorizontalInset: CGFloat = 28
     private static let wrappedLabelWidth: CGFloat = contentWidth - panelHorizontalInset * 2
 
@@ -250,6 +250,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTableViewDat
             holder.addSubview(view)
             NSLayoutConstraint.activate([
                 view.topAnchor.constraint(equalTo: holder.topAnchor),
+                view.bottomAnchor.constraint(equalTo: holder.bottomAnchor),
                 view.leadingAnchor.constraint(equalTo: holder.leadingAnchor),
                 view.trailingAnchor.constraint(equalTo: holder.trailingAnchor)
             ])
@@ -257,7 +258,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTableViewDat
         }
         NSLayoutConstraint.activate([
             tabs.widthAnchor.constraint(equalToConstant: Self.contentWidth),
-            tabs.heightAnchor.constraint(equalToConstant: tallest + 4)
+            tabs.heightAnchor.constraint(greaterThanOrEqualToConstant: tallest + 4)
         ])
 
         let control = NSSegmentedControl(labels: members.map { Self.displayTitle(for: $0) },
@@ -275,6 +276,8 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTableViewDat
         let stack = NSStackView(views: [control, tabs])
         stack.orientation = .vertical
         stack.alignment = .centerX
+        stack.distribution = .fill
+        control.setContentHuggingPriority(.required, for: .vertical)
         stack.spacing = 10
         stack.edgeInsets = NSEdgeInsets(top: 6, left: 0, bottom: 0, right: 0)
         return stack
@@ -292,7 +295,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTableViewDat
         case "Keystrokes": return makeKeystrokesTab()
         case "Spotlight": return makeSpotlightTab()
         case "Check": return hostTeachingPane { CheckAndTestPane(controllers: $0) }
-        case "Captions": return hostTeachingPane { CaptionSettingsPane(controller: $0.captions) }
+        case "Captions": return hostTeachingPane { CaptionSettingsPane(controller: $0.captions, loadAppSettings: { [settingsStore] in settingsStore.load() }) }
         case "Modes": return hostTeachingPane { CourseModeSettingsPane(controller: $0.courseModes) }
         case "Whiteboard": return hostTeachingPane { WhiteboardSettingsPane(controller: $0.whiteboard, model: self.toolModel) }
         case "Zoom": return hostToolPane(ZoomToolPane(model: toolModel))
@@ -317,7 +320,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTableViewDat
 
     private func hostTeachingPane<V: View>(_ make: (TeachingControllers) -> V) -> NSView {
         guard let teaching else { return NSView() }
-        return NSHostingView(rootView: make(teaching).frame(width: Self.contentWidth, height: 460))
+        return NSHostingView(rootView: make(teaching).settingsPaneFrame())
     }
 
     /// Rebuilds the window in the newly chosen language.
@@ -361,8 +364,8 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTableViewDat
         tabView.tabViewType = .noTabsNoBorder
         for (label, content) in tabs {
             // The holder is frame-managed so NSTabView resizes it to fill the
-            // content area; the content is pinned to the holder's top so every
-            // tab shares the same top margin regardless of window position.
+            // content area; the content is pinned to all of its edges, so a pane
+            // uses the whole window height before it has to scroll.
             let holder = NSView()
             holder.translatesAutoresizingMaskIntoConstraints = true
             holder.autoresizingMask = [.width, .height]
@@ -371,6 +374,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTableViewDat
             holder.addSubview(content)
             NSLayoutConstraint.activate([
                 content.topAnchor.constraint(equalTo: holder.topAnchor),
+                content.bottomAnchor.constraint(equalTo: holder.bottomAnchor),
                 content.leadingAnchor.constraint(equalTo: holder.leadingAnchor),
                 content.trailingAnchor.constraint(equalTo: holder.trailingAnchor)
             ])
@@ -668,7 +672,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTableViewDat
             controller: keystrokeController,
             loadAppSettings: { store.load() }
         )
-        .frame(width: Self.contentWidth, height: 460)
+        .settingsPaneFrame()
         return NSHostingView(rootView: pane)
     }
 
@@ -676,7 +680,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTableViewDat
         guard let spotlightController else { return NSView() }
         let store = settingsStore
         let pane = SpotlightSettingsPane(controller: spotlightController, loadAppSettings: { store.load() })
-            .frame(width: Self.contentWidth, height: 460)
+            .settingsPaneFrame()
         return NSHostingView(rootView: pane)
     }
 
@@ -685,5 +689,13 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTableViewDat
     static func fontSamplePreviewFont(name: String, size: CGFloat) -> NSFont {
         let previewSize = min(max(size, 12), 36)
         return AnnotationController.typingFont(named: name, size: previewSize)
+    }
+}
+
+extension View {
+    /// The size every settings pane shares: fixed width, and as tall as the window allows.
+    func settingsPaneFrame() -> some View {
+        frame(width: SettingsWindowController.contentWidth)
+            .frame(minHeight: 460, idealHeight: 460, maxHeight: .infinity)
     }
 }

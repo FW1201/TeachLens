@@ -26,18 +26,7 @@ struct SpotlightSettingsPane: View {
                         .frame(width: 200)
                 }
                 LabeledContent(L10n.t("Shortcut", "快捷鍵")) {
-                    Button(recorder.isRecording
-                           ? L10n.t("Press a shortcut…", "請按快捷鍵…")
-                           : HotkeyConflicts.displayString(keyCode: draft.toggleKeyCode, modifiers: draft.toggleModifiers)) {
-                        if recorder.isRecording {
-                            recorder.stop()
-                        } else {
-                            recorder.start { keyCode, modifiers in
-                                draft.toggleKeyCode = keyCode
-                                draft.toggleModifiers = modifiers
-                            }
-                        }
-                    }
+                    ShortcutButton(recorder: recorder, keyCode: $draft.toggleKeyCode, modifiers: $draft.toggleModifiers)
                 }
                 if let conflict = HotkeyConflicts.conflict(
                     keyCode: draft.toggleKeyCode,

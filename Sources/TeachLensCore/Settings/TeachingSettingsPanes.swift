@@ -4,6 +4,7 @@ import SwiftUI
 /// Settings ▸ 字幕 / Captions.
 struct CaptionSettingsPane: View {
     let controller: CaptionController
+    let loadAppSettings: () -> AppSettings
     @State private var draft = CaptionSettings()
     @State private var running = false
     @State private var didLoad = false
@@ -28,14 +29,16 @@ struct CaptionSettingsPane: View {
                 }
                 .pickerStyle(.segmented)
                 LabeledContent(L10n.t("Shortcut", "快捷鍵")) {
-                    Button(recorder.isRecording ? L10n.t("Press a shortcut…", "請按快捷鍵…")
-                           : HotkeyConflicts.displayString(keyCode: draft.toggleKeyCode, modifiers: draft.toggleModifiers)) {
-                        if recorder.isRecording {
-                            recorder.stop()
-                        } else {
-                            recorder.start { draft.toggleKeyCode = $0; draft.toggleModifiers = $1 }
-                        }
-                    }
+                    ShortcutButton(recorder: recorder, keyCode: $draft.toggleKeyCode, modifiers: $draft.toggleModifiers)
+                }
+                if let conflict = HotkeyConflicts.conflict(
+                    keyCode: draft.toggleKeyCode,
+                    modifiers: draft.toggleModifiers,
+                    app: loadAppSettings(),
+                    ignoring: "Live Captions"
+                ) {
+                    Label(L10n.t("Also used by \(conflict). Pick another shortcut.", "已被「\(conflict)」使用，請換一組。"), systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
                 }
                 Text(L10n.t("Recognition runs on this Mac when the language supports it. Check names and terms before publishing.",
                             "支援的語言會在這台 Mac 上辨識。發佈前請校對人名與專有名詞。"))

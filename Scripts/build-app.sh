@@ -193,9 +193,9 @@ cat > "$APP_PATH/Contents/Info.plist" <<PLIST
     <key>NSCameraUsageDescription</key>
     <string>TeachLens shows your webcam as a picture-in-picture overlay when you enable it for screen recordings.</string>
     <key>NSMicrophoneUsageDescription</key>
-    <string>TeachLens uses your microphone for enabled screen recording audio and optional snip dictation.</string>
+    <string>TeachLens uses your microphone for live captions, screen recording audio and snip dictation, only while you have them turned on.</string>
     <key>NSSpeechRecognitionUsageDescription</key>
-    <string>TeachLens transcribes speech you record while dragging a snip when snip dictation is enabled.</string>
+    <string>TeachLens turns your speech into live captions, and into text for snip dictation, only while you have them turned on.</string>
     <key>TeachLensDistribution</key>
     <string>$DIST_DISTRIBUTION</string>
 </dict>

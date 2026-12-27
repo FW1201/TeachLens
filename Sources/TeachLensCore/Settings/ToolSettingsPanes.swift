@@ -388,7 +388,7 @@ private struct ToolPane<Content: View>: View {
         }
         .formStyle(.grouped)
         .scrollContentBackground(.hidden)
-        .frame(width: 540, height: 460)
+        .settingsPaneFrame()
     }
 }
 
