@@ -891,6 +891,7 @@ public enum PanoramaStitcher {
 
         var support = [Int](repeating: 0, count: maxHeader)
         var stationary = [Int](repeating: 0, count: maxHeader)
+        var pale = [Int](repeating: 0, count: maxHeader)
 
         for k in 1..<composedIndices.count {
             let stepY = steps[k].y
@@ -909,6 +910,7 @@ public enum PanoramaStitcher {
                 if sameDiff <= 8 && shiftedDiff >= max(24, sameDiff + 14) {
                     stationary[y] += 1
                 }
+                if sameDiff <= 1.5 && shiftedDiff >= 4 { pale[y] += 1 }
             }
         }
 
@@ -916,7 +918,9 @@ public enum PanoramaStitcher {
         var toleratedGaps = 0
         let requiredSupport = 2
         for y in 0..<maxHeader {
-            let rowLooksFixed = support[y] >= requiredSupport && stationary[y] * 3 >= support[y] * 2
+            // Next to a fixed bar, a faint edge or shadow belongs to it too.
+            let evidence = lastHeaderRow >= 0 ? max(stationary[y], pale[y]) : stationary[y]
+            let rowLooksFixed = support[y] >= requiredSupport && evidence * 3 >= support[y] * 2
             if rowLooksFixed {
                 lastHeaderRow = y
                 toleratedGaps = 0
@@ -943,6 +947,7 @@ public enum PanoramaStitcher {
 
         var support = [Int](repeating: 0, count: maxFooter)
         var stationary = [Int](repeating: 0, count: maxFooter)
+        var pale = [Int](repeating: 0, count: maxFooter)
 
         for k in 1..<composedIndices.count {
             let stepY = steps[k].y
@@ -962,6 +967,7 @@ public enum PanoramaStitcher {
                 if sameDiff <= 8 && shiftedDiff >= max(24, sameDiff + 14) {
                     stationary[r] += 1
                 }
+                if sameDiff <= 1.5 && shiftedDiff >= 4 { pale[r] += 1 }
             }
         }
 
@@ -969,7 +975,9 @@ public enum PanoramaStitcher {
         var toleratedGaps = 0
         let requiredSupport = 2
         for r in 0..<maxFooter {
-            let rowLooksFixed = support[r] >= requiredSupport && stationary[r] * 3 >= support[r] * 2
+            // Next to a fixed bar, a faint edge or shadow belongs to it too.
+            let evidence = lastFooterRow >= 0 ? max(stationary[r], pale[r]) : stationary[r]
+            let rowLooksFixed = support[r] >= requiredSupport && evidence * 3 >= support[r] * 2
             if rowLooksFixed {
                 lastFooterRow = r
                 toleratedGaps = 0

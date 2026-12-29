@@ -73,6 +73,8 @@ enum CaptureSelfTests {
         ])
         let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: nil)
         writer.add(input)
+        // Computer sound is recorded, but the computer never makes any.
+        guard let quiet = SoundTrackInput(writer: writer) else { throw SelfTestError.failure("No sound track") }
         writer.startWriting()
         writer.startSession(atSourceTime: .zero)
         var created: CVPixelBuffer?
@@ -82,6 +84,7 @@ enum CaptureSelfTests {
         func append(_ tenths: CMTimeValue) async throws {
             for _ in 0..<500 where !input.isReadyForMoreMediaData { try await Task.sleep(nanoseconds: 5_000_000) }
             adaptor.append(picture, withPresentationTime: CMTime(value: tenths, timescale: 10))
+            quiet.keepUp(with: CMTime(value: tenths, timescale: 10))
         }
         for tenths in 0..<CMTimeValue(50) { try await append(tenths) }
         // The pieces reach the disk a moment later.

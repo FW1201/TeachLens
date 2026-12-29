@@ -184,11 +184,13 @@ final class PanoramaController {
                 holder = nil
                 cursorLease?.invalidate()
                 cursorLease = nil
+                // The page beneath has to be scrolled next.
+                FocusReturn.giveBack()
                 completion(rect)
             }
             window.contentView = view
             window.makeKeyAndOrderFront(nil)
-            NSApp.activate(ignoringOtherApps: true)
+            FocusReturn.takeFocus()
             window.makeFirstResponder(view)
             cursorLease = CrosshairCursorLease(window: window)
             cursorLease?.activate()

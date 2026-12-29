@@ -96,6 +96,8 @@ struct WhiteboardStroke: Codable, Equatable, Sendable {
         guard let first = points.first else { return .null }
         var box = CGRect(origin: first, size: .zero)
         for point in points { box = box.union(CGRect(origin: point, size: .zero)) }
+        // Letters may lean a little out of their box.
+        if kind == .text { box = CGRect(origin: first, size: WhiteboardRenderer.textSize(self)).insetBy(dx: -width * 2, dy: -width * 2) }
         let margin = width / 2 + (kind == .arrow ? max(14, width * 4) : 0) + 2
         return box.insetBy(dx: -margin, dy: -margin)
     }

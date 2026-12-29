@@ -358,7 +358,8 @@ final class CourseModeController: NSObject, NSMenuItemValidation {
         alert.accessoryView = field
         alert.addButton(withTitle: L10n.t("Save", "儲存"))
         alert.addButton(withTitle: L10n.t("Cancel", "取消"))
-        NSApp.activate(ignoringOtherApps: true)
+        FocusReturn.takeFocus()
+        defer { FocusReturn.giveBack() }
         alert.window.initialFirstResponder = field
         var name = ""
         while name.isEmpty {
@@ -378,7 +379,8 @@ final class CourseModeController: NSObject, NSMenuItemValidation {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.json]
         panel.allowsMultipleSelection = false
-        NSApp.activate(ignoringOtherApps: true)
+        FocusReturn.takeFocus()
+        defer { FocusReturn.giveBack() }
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
             let imported = try CourseModeStore.decode(Data(contentsOf: url))
@@ -420,7 +422,8 @@ final class CourseModeController: NSObject, NSMenuItemValidation {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.json]
         panel.nameFieldStringValue = "TeachLens Course Modes.json"
-        NSApp.activate(ignoringOtherApps: true)
+        FocusReturn.takeFocus()
+        defer { FocusReturn.giveBack() }
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
             try CourseModeStore.encode(customModes).write(to: url)
@@ -444,7 +447,8 @@ final class CourseModeController: NSObject, NSMenuItemValidation {
         remove.hasDestructiveAction = true
         remove.keyEquivalent = ""
         alert.addButton(withTitle: L10n.t("Cancel", "取消")).keyEquivalent = "\r"
-        NSApp.activate(ignoringOtherApps: true)
+        FocusReturn.takeFocus()
+        defer { FocusReturn.giveBack() }
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         eraseCustomModes()
     }

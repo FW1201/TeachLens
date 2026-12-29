@@ -468,7 +468,9 @@ final class GraphicalTools: ObservableObject {
         panelTall = true
         place(at: panel.frame.origin)
         withAnimation(Self.openAnimation) { expanded = true }
-        panel.makeKey()
+        // The keyboard stays with the app beneath, so typing goes on; only
+        // VoiceOver needs it here.
+        if panel.canBecomeKey { panel.makeKey() } else { EscapeKey.shared.take(for: self) { [weak self] in self?.collapse() } }
         if outsideClickMonitor == nil {
             outsideClickMonitor = NSEvent.addGlobalMonitorForEvents(
                 matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]
@@ -483,6 +485,7 @@ final class GraphicalTools: ObservableObject {
             NSEvent.removeMonitor(outsideClickMonitor)
             self.outsideClickMonitor = nil
         }
+        EscapeKey.shared.release(self)
         guard expanded else { return }
         withAnimation(.easeIn(duration: Self.closeDuration)) { expanded = false }
         scheduleIdle()
@@ -658,7 +661,7 @@ private struct GraphicalToolsView: View {
     private func recordingButton(_ symbol: String, _ title: String, _ tint: Color, _ command: AppCommand) -> some View {
         Button { tools.run(command) } label: { Image(systemName: symbol) }
             .buttonStyle(ChromeIconButtonStyle(isOn: true, tint: tint))
-            .help(title)
+            .toolTip(title, tools)
             .accessibilityLabel(title)
     }
 
@@ -666,11 +669,7 @@ private struct GraphicalToolsView: View {
 
     @ViewBuilder private var courseModeItems: some View {
         ForEach(tools.courseModes) { mode in
-            Button {
-                tools.apply(mode)
-            } label: {
-                Label(mode.name, systemImage: mode.id == tools.currentCourseModeID ? "checkmark" : mode.symbol)
-            }
+            MenuChoice(mode.name, mode.symbol, isOn: mode.id == tools.currentCourseModeID) { tools.apply(mode) }
         }
     }
 
@@ -773,18 +772,12 @@ private struct GraphicalToolsView: View {
             }
             Menu {
                 ForEach(ToolbarTool.allCases) { tool in
-                    Button {
-                        tools.togglePinned(tool)
-                    } label: {
-                        Label(tool.title, systemImage: tools.pinned.contains(tool) ? "checkmark" : tool.symbol)
-                    }
+                    MenuChoice(tool.title, tool.symbol, isOn: tools.pinned.contains(tool)) { tools.togglePinned(tool) }
                 }
                 Divider()
                 Section(L10n.t("Button size", "按鈕大小")) {
                     ForEach(ToolbarSize.allCases) { option in
-                        Button { tools.setSize(option) } label: {
-                            Label(option.title, systemImage: option == tools.size ? "checkmark" : "textformat.size")
-                        }
+                        MenuChoice(option.title, isOn: option == tools.size) { tools.setSize(option) }
                     }
                 }
                 Divider()
@@ -798,7 +791,7 @@ private struct GraphicalToolsView: View {
             Image(systemName: "ellipsis")
         }
         .chromeIconMenu()
-        .help(L10n.t("More tools", "更多工具"))
+        .toolTip(L10n.t("More tools", "更多工具"), tools)
         .accessibilityLabel(L10n.t("More tools", "更多工具"))
     }
 
@@ -809,7 +802,7 @@ private struct GraphicalToolsView: View {
         let state = on ? L10n.t("On", "開啟") : L10n.t("Off", "關閉")
         return Button { tools.run(command, keepsOpen: keepsOpen) } label: { Image(systemName: tool.symbol) }
             .buttonStyle(ChromeIconButtonStyle(isOn: on))
-            .help(tools.help(for: tool, state: state))
+            .toolTip(tools.help(for: tool, state: state), tools)
             .accessibilityLabel(tool.title)
             .accessibilityValue(state)
             .accessibilityAddTraits(on ? .isSelected : [])
@@ -818,7 +811,7 @@ private struct GraphicalToolsView: View {
     private func actionButton(_ tool: ToolbarTool, _ command: AppCommand) -> some View {
         Button { tools.run(command) } label: { Image(systemName: tool.symbol) }
             .buttonStyle(ChromeIconButtonStyle())
-            .help(tools.help(for: tool))
+            .toolTip(tools.help(for: tool), tools)
             .accessibilityLabel(tool.title)
     }
 
@@ -829,7 +822,7 @@ private struct GraphicalToolsView: View {
             Image(systemName: tool.symbol)
         }
         .chromeIconMenu()
-        .help(tools.help(for: tool))
+        .toolTip(tools.help(for: tool), tools)
         .accessibilityLabel(tool.title)
     }
 
@@ -892,7 +885,7 @@ private struct GraphicalToolsView: View {
                 }
                 .contentShape(Circle())
         }
-        .help(title)
+        .toolTip(title, tools)
         .accessibilityLabel(title)
         .accessibilityValue([tools.classMinutes.map { L10n.t("In class for \($0) min", "已上課 \($0) 分") },
                              onNames.isEmpty ? nil : L10n.t("On: ", "開啟中：") + onNames.joined(separator: L10n.t(", ", "、"))]
@@ -914,7 +907,7 @@ private struct GraphicalToolsView: View {
 private final class ToolsPanel: NSPanel {
     var onDismiss: (() -> Void)?
 
-    override var canBecomeKey: Bool { true }
+    override var canBecomeKey: Bool { NSWorkspace.shared.isVoiceOverEnabled }
     override var canBecomeMain: Bool { false }
 
     override func cancelOperation(_ sender: Any?) { onDismiss?() }
@@ -922,5 +915,12 @@ private final class ToolsPanel: NSPanel {
     override func resignKey() {
         super.resignKey()
         onDismiss?()
+    }
+}
+
+private extension View {
+    /// macOS draws tooltips in windows of its own, which would be in the film.
+    func toolTip(_ text: String, _ tools: GraphicalTools) -> some View {
+        help(tools.recording ? "" : text)
     }
 }

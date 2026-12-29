@@ -25,8 +25,8 @@ enum KeystrokePlatform: String, Codable, CaseIterable, Sendable {
 
     var title: String {
         switch self {
-        case .mac: return L10n.t("Mac first, Windows below", "Mac 為主、Windows 為輔")
-        case .windows: return L10n.t("Windows first, Mac below", "Windows 為主、Mac 為輔")
+        case .mac: return L10n.t("Mainly Mac Shortcuts", "主要顯示 Mac")
+        case .windows: return L10n.t("Mainly Windows Shortcuts", "主要顯示 Windows")
         }
     }
 

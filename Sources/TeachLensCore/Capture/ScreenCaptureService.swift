@@ -10,14 +10,39 @@ struct CapturedFrame {
 
 @MainActor
 protocol ScreenCaptureService {
-    /// A still of the display. TeachLens's own hints and controls (key pills,
-    /// captions, spotlight, toolbar) are left out unless `overlays` is true.
-    func captureDisplay(_ display: DisplayDescriptor, overlays: Bool) async throws -> CapturedFrame
+    func captureDisplay(_ display: DisplayDescriptor, showing content: CaptureContent) async throws -> CapturedFrame
 }
 
 extension ScreenCaptureService {
     func captureDisplay(_ display: DisplayDescriptor) async throws -> CapturedFrame {
-        try await captureDisplay(display, overlays: false)
+        try await captureDisplay(display, showing: .drawing)
+    }
+}
+
+/// How much of TeachLens is in a still. The toolbar, notices, key pills,
+/// captions and the spotlight are only ever in `everything`.
+enum CaptureContent: Int, Comparable {
+    /// Only what lies beneath TeachLens.
+    case clean
+    /// Also the drawing on the live screen, which stays when zooming in.
+    case drawing
+    /// Also what students read: the class countdown and a QR code.
+    case screenshot
+    case everything
+
+    static func < (a: Self, b: Self) -> Bool { a.rawValue < b.rawValue }
+
+    private static let prefix = "TeachLensCapture"
+
+    /// Marks a window as part of this content and of everything above it.
+    @MainActor func mark(_ window: NSWindow) {
+        window.identifier = NSUserInterfaceItemIdentifier(Self.prefix + String(rawValue))
+    }
+
+    @MainActor func includes(_ window: NSWindow) -> Bool {
+        guard let name = window.identifier?.rawValue, name.hasPrefix(Self.prefix),
+              let marked = Int(name.dropFirst(Self.prefix.count)) else { return false }
+        return marked <= rawValue
     }
 }
 
@@ -28,12 +53,14 @@ enum CaptureFilter {
     /// zoom. Ordinary windows (the whiteboard, Settings) stay. Leaving the
     /// whole app out is safer than naming windows: since macOS 15 a window's
     /// `sharingType = .none` no longer hides it from ScreenCaptureKit.
-    static func withoutOverlays(_ content: SCShareableContent, display: SCDisplay) -> SCContentFilter {
+    static func withoutOverlays(_ content: SCShareableContent, display: SCDisplay,
+                                showing kept: CaptureContent = .clean) -> SCContentFilter {
+        let stays = { (window: NSWindow) in isOrdinary(window) || kept.includes(window) }
         guard let own = content.applications.first(where: { $0.processID == getpid() }) else {
-            return SCContentFilter(display: display, excludingWindows: ownWindows(in: content) { !isOrdinary($0) })
+            return SCContentFilter(display: display, excludingWindows: ownWindows(in: content) { !stays($0) })
         }
         return SCContentFilter(display: display, excludingApplications: [own],
-                               exceptingWindows: ownWindows(in: content, where: isOrdinary))
+                               exceptingWindows: ownWindows(in: content, where: stays))
     }
 
     /// The screen as students should see it, for recordings and mirroring:
@@ -155,8 +182,8 @@ enum ScreenCaptureError: LocalizedError {
 
 @MainActor
 final class ScreenCaptureKitCaptureService: ScreenCaptureService {
-    func captureDisplay(_ display: DisplayDescriptor, overlays: Bool) async throws -> CapturedFrame {
-        let image = try await captureImage(display, overlays: overlays)
+    func captureDisplay(_ display: DisplayDescriptor, showing content: CaptureContent) async throws -> CapturedFrame {
+        let image = try await captureImage(display, showing: content)
         return CapturedFrame(
             image: image,
             display: display,
@@ -165,16 +192,16 @@ final class ScreenCaptureKitCaptureService: ScreenCaptureService {
         )
     }
 
-    private func captureImage(_ display: DisplayDescriptor, overlays: Bool) async throws -> CGImage {
-        let content = overlays
+    private func captureImage(_ display: DisplayDescriptor, showing kept: CaptureContent) async throws -> CGImage {
+        let content = kept == .everything
             ? try await CaptureFilter.everyWindow()
             : try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         guard let captureDisplay = content.displays.first(where: { $0.displayID == display.id }) else {
             throw ScreenCaptureError.displayNotFound
         }
-        let filter = overlays
+        let filter = kept == .everything
             ? CaptureFilter.withoutTeacherWindows(content, display: captureDisplay)
-            : CaptureFilter.withoutOverlays(content, display: captureDisplay)
+            : CaptureFilter.withoutOverlays(content, display: captureDisplay, showing: kept)
 
         let configuration = SCStreamConfiguration()
         configuration.width = Int(display.frame.width * display.scaleFactor)

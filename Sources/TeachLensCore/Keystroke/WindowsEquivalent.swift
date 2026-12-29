@@ -177,7 +177,8 @@ extension WindowsEquivalent {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.pdf]
         panel.nameFieldStringValue = L10n.t("Mac and Windows shortcuts.pdf", "Mac 與 Windows 快捷鍵對照.pdf")
-        NSApp.activate(ignoringOtherApps: true)
+        FocusReturn.takeFocus()
+        defer { FocusReturn.giveBack() }
         guard panel.runModal() == .OK, let url = panel.url else { return }
         let renderer = ImageRenderer(content: CheatSheetView(rows: cheatSheet).frame(width: 595, height: 842))
         var written = false

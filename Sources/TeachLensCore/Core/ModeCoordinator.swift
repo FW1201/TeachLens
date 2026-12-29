@@ -292,8 +292,9 @@ final class ModeCoordinator {
             var session: LiveCaptureSession?
             do {
                 // Capture one still frame for the initial display, then let the
-                // live stream keep refreshing the magnified content.
-                let frame = try await captureService.captureDisplay(display)
+                // live stream keep refreshing the magnified content. The stream
+                // has no drawing in it, so the first picture has none either.
+                let frame = try await captureService.captureDisplay(display, showing: .clean)
                 let settings = settingsStore.load()
                 viewportController.configure(for: frame, initialZoom: settings.defaultZoomFactor)
                 liveInk.rememberPen()

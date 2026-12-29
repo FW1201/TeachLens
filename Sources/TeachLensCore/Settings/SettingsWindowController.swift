@@ -102,7 +102,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTableViewDat
         guard let window else { return }
         toolModel.reload()
         toolModel.window = window
-        NSApp.activate(ignoringOtherApps: true)
+        FocusReturn.keepFocus()
         window.makeKeyAndOrderFront(nil)
     }
 
@@ -626,9 +626,10 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTableViewDat
         settingsTabView.selectTabViewItem(withIdentifier: id)
     }
 
-    /// Two short lines: version + commit, and the fork credit link.
+    /// Two short lines: the version and the fork credit link. The commit, too long
+    /// for the sidebar, is in Check & Test.
     private func makeFooter(maxWidth: CGFloat) -> NSView {
-        let title = makeLabel("\(AppInfo.productName) \(AppInfo.version) · \(AppInfo.commit)")
+        let title = makeLabel("\(AppInfo.productName) \(AppInfo.version)")
         title.font = NSFont.systemFont(ofSize: 11, weight: .medium)
         title.textColor = .secondaryLabelColor
         title.alignment = .center

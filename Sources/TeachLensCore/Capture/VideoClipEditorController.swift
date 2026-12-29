@@ -106,6 +106,7 @@ final class VideoClipEditorController: NSObject, NSWindowDelegate, VideoTimeline
     private var trimEnd: Double = 0
     private var timeObserver: Any?
     private var isPlaying = false
+    private var playerState: NSKeyValueObservation?
     private var isMuted = false
     private var lastAudibleVolume: Float = 1
     private var pendingDeleteStart: Double?
@@ -188,6 +189,14 @@ final class VideoClipEditorController: NSObject, NSWindowDelegate, VideoTimeline
         positionLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)
         positionLabel.textColor = .secondaryLabelColor
 
+        let hint = NSTextField(labelWithString: L10n.t("Right-drag or Shift-drag above to mark a part to delete",
+                                                       "在上方按右鍵（或 Shift）拖曳，可選取要刪的片段"))
+        hint.font = NSFont.systemFont(ofSize: 11)
+        hint.textColor = .secondaryLabelColor
+        hint.lineBreakMode = .byTruncatingTail
+        hint.toolTip = hint.stringValue
+        hint.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
         let skipStart = transportButton("backward.end.fill", L10n.t("To the start", "回到開頭"), #selector(skipStart))
         let back = transportButton("backward.fill", L10n.t("Back 2 seconds", "倒退 2 秒"), #selector(stepBack))
         playButton = transportButton("play.fill", "", #selector(togglePlay))
@@ -213,7 +222,9 @@ final class VideoClipEditorController: NSObject, NSWindowDelegate, VideoTimeline
         controls.translatesAutoresizingMaskIntoConstraints = false
         positionLabel.translatesAutoresizingMaskIntoConstraints = false
         volume.translatesAutoresizingMaskIntoConstraints = false
+        hint.translatesAutoresizingMaskIntoConstraints = false
         transport.addSubview(positionLabel)
+        transport.addSubview(hint)
         transport.addSubview(controls)
         transport.addSubview(volume)
         content.addSubview(transport)
@@ -269,6 +280,9 @@ final class VideoClipEditorController: NSObject, NSWindowDelegate, VideoTimeline
             transport.heightAnchor.constraint(equalToConstant: 32),
             positionLabel.leadingAnchor.constraint(equalTo: transport.leadingAnchor),
             positionLabel.centerYAnchor.constraint(equalTo: transport.centerYAnchor),
+            hint.leadingAnchor.constraint(equalTo: positionLabel.trailingAnchor, constant: 12),
+            hint.trailingAnchor.constraint(lessThanOrEqualTo: controls.leadingAnchor, constant: -12),
+            hint.centerYAnchor.constraint(equalTo: transport.centerYAnchor),
             controls.centerXAnchor.constraint(equalTo: transport.centerXAnchor),
             controls.centerYAnchor.constraint(equalTo: transport.centerYAnchor),
             volume.trailingAnchor.constraint(equalTo: transport.trailingAnchor),
@@ -291,7 +305,7 @@ final class VideoClipEditorController: NSObject, NSWindowDelegate, VideoTimeline
             TeachLensAppIcon.apply()
             NSApp.setActivationPolicy(.regular)
             TeachLensAppIcon.apply()
-            NSApp.activate(ignoringOtherApps: true)
+            FocusReturn.takeFocus()
             win.makeKeyAndOrderFront(nil)
         }
         syncTimeline()
@@ -328,9 +342,23 @@ final class VideoClipEditorController: NSObject, NSWindowDelegate, VideoTimeline
         timeObserver = p.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 30), queue: .main) { [weak self] t in
             MainActor.assumeIsolated { self?.tick(t.seconds) }
         }
+        playerState = p.observe(\.timeControlStatus) { [weak self] _, _ in
+            Task { @MainActor in self?.followPlayer() }
+        }
         seek(trimStart)
         syncVolumeButton()
         syncTimeline()
+    }
+
+    /// The picture answers the space bar and media keys by itself. The button
+    /// shows what the player does, whoever started it.
+    private func followPlayer() {
+        guard let player else { return }
+        let playing = player.timeControlStatus != .paused
+        guard playing != isPlaying else { return }
+        isPlaying = playing
+        showPlayState()
+        if !playing, player.currentTime().seconds >= trimEnd - 0.05 { seek(trimStart) }
     }
 
     private func tick(_ pos: Double) {
@@ -698,6 +726,7 @@ final class VideoClipEditorController: NSObject, NSWindowDelegate, VideoTimeline
         tearDownPlayback()
         window = nil
         NSApp.setActivationPolicy(.accessory)
+        FocusReturn.giveBack()
         onCancel?(); onCancel = nil; onSave = nil
     }
 
@@ -706,6 +735,7 @@ final class VideoClipEditorController: NSObject, NSWindowDelegate, VideoTimeline
         window?.orderOut(nil)
         window = nil
         NSApp.setActivationPolicy(.accessory)
+        FocusReturn.giveBack()
     }
 
     private func tearDownPlayback() {
@@ -713,6 +743,7 @@ final class VideoClipEditorController: NSObject, NSWindowDelegate, VideoTimeline
             player?.removeTimeObserver(observer)
             timeObserver = nil
         }
+        playerState = nil
         player?.pause()
         playerView?.player = nil
         player = nil

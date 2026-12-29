@@ -47,7 +47,8 @@ enum ClipboardMenu {
         var list = results.items.map { item -> Entry in
             switch item.content {
             case .picture:
-                let title = L10n.t("Screenshot", "截圖") + "  " + time.string(from: item.date)
+                let title = [L10n.t("Screenshot", "截圖"), time.string(from: item.date), item.pixelSize.map { "\(Int($0.width)) × \(Int($0.height))" }]
+                    .compactMap { $0 }.joined(separator: "  ")
                 return .action(title, "photo", image: item.thumbnail.map(menuImage)) { results.copyAgain(item) }
             case .text(let text):
                 return .action(RecognizedText.menuTitle(text), "text.alignleft") { results.copyAgain(item) }
@@ -120,7 +121,8 @@ struct ClipboardMenuItems: View {
                     run()
                 } label: {
                     if let image = entry.image {
-                        Label { Text(entry.title) } icon: { Image(nsImage: image) }
+                        // The picture tells the captures apart, so it is always shown.
+                        Label { Text(entry.title) } icon: { Image(nsImage: image) }.labelStyle(.titleAndIcon)
                     } else {
                         Label(entry.title, systemImage: entry.symbol ?? "circle")
                     }
@@ -162,6 +164,7 @@ final class ClipboardNSMenu: NSObject, NSMenuDelegate {
             }
             let item = NSMenuItem(title: entry.title, action: nil, keyEquivalent: "")
             item.image = entry.image ?? AppDelegate.menuSymbol(entry.symbol)
+            if entry.image != nil { item.alwaysShowImage() }
             switch entry.kind {
             case .action(let run):
                 item.action = #selector(runEntry(_:))
@@ -187,5 +190,14 @@ final class ClipboardNSMenu: NSObject, NSMenuDelegate {
     private final class MenuAction: NSObject {
         let run: () -> Void
         init(run: @escaping () -> Void) { self.run = run }
+    }
+}
+
+private extension NSMenuItem {
+    /// macOS 27 hides pictures in menus unless asked. Set by name, because the
+    /// macOS 26 SDK that builds the releases doesn't have the property yet.
+    func alwaysShowImage() {
+        guard responds(to: NSSelectorFromString("setPreferredImageVisibility:")) else { return }
+        setValue(1, forKey: "preferredImageVisibility")
     }
 }

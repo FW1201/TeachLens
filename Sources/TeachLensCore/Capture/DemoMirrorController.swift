@@ -251,7 +251,7 @@ final class DemoMirrorController {
         }
         window.contentView = view
         window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        FocusReturn.takeFocus()
         window.makeFirstResponder(view)
         let lease = CrosshairCursorLease(window: window)
         lease.activate()
@@ -265,6 +265,7 @@ final class DemoMirrorController {
         selectionWindow?.orderOut(nil)
         selectionWindow = nil
         isSelecting = false
+        FocusReturn.giveBack()
 
         guard let rect else { return }
         Task { await beginMirroring(source: source, target: target, region: rect, window: nil) }

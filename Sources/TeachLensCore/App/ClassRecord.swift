@@ -54,7 +54,8 @@ final class ClassRecord {
         panel.message = L10n.t("A folder with everything from this class is created.", "會建立一個資料夾，放這堂課的所有內容。")
         panel.nameFieldLabel = L10n.t("Folder name:", "資料夾名稱：")
         panel.nameFieldStringValue = L10n.t("Class", "課堂紀錄") + " " + stamp.string(from: startedAt)
-        NSApp.activate(ignoringOtherApps: true)
+        FocusReturn.takeFocus()
+        defer { FocusReturn.giveBack() }
         guard panel.runModal() == .OK, let folder = panel.url else { return false }
         let transcript = self.transcript, pages = self.pages
         do {

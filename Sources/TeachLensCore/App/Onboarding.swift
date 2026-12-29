@@ -40,7 +40,7 @@ final class OnboardingController: NSObject, NSWindowDelegate {
             window.center()
             self.window = window
         }
-        NSApp.activate(ignoringOtherApps: true)
+        FocusReturn.keepFocus()
         window?.makeKeyAndOrderFront(nil)
     }
 

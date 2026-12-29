@@ -637,9 +637,7 @@ struct WhiteboardView: View {
         let current = model.tool.isShape ? model.tool : nil
         return Menu {
             ForEach(WhiteboardTool.shapeTools, id: \.self) { tool in
-                Button { model.tool = tool } label: {
-                    Label(toolHelp(tool), systemImage: tool == current ? "checkmark" : tool.symbol)
-                }
+                MenuChoice(toolHelp(tool), tool.symbol, isOn: tool == current) { model.tool = tool }
             }
         } label: {
             Image(systemName: current?.symbol ?? "square.on.circle")
@@ -747,15 +745,9 @@ struct WhiteboardView: View {
     private var widthMenu: some View {
         Menu {
             ForEach(WhiteboardModel.widths, id: \.self) { width in
-                Button {
+                MenuChoice(Self.widthTitle(width), isOn: model.width == width) {
                     model.width = width
                     if !model.tool.usesColor { model.tool = .pen }
-                } label: {
-                    if model.width == width {
-                        Label(Self.widthTitle(width), systemImage: "checkmark")
-                    } else {
-                        Text(Self.widthTitle(width))
-                    }
                 }
             }
         } label: {
@@ -783,13 +775,11 @@ struct WhiteboardView: View {
         let current = model.document.currentPage.background
         return Menu {
             ForEach(WhiteboardBackground.allCases, id: \.self) { background in
-                Button {
+                MenuChoice(background.title, background.symbol, isOn: background == current) {
                     guard background != model.document.currentPage.background else { return }
                     model.checkpoint()
                     model.document.currentPage.background = background
                     onChange()
-                } label: {
-                    Label(background.title, systemImage: background == current ? "checkmark" : background.symbol)
                 }
             }
         } label: {
@@ -881,7 +871,9 @@ private struct WhiteboardPagesView: View {
     var body: some View {
         ScrollView(.horizontal) {
             HStack(spacing: 10) {
-                ForEach(Array(thumbnails.enumerated()), id: \.offset) { index, image in
+                // Counted from the pages: the popover takes its size before the
+                // pictures are ready.
+                ForEach(model.document.pages.indices, id: \.self) { index in
                     let current = index == model.document.currentIndex
                     Button {
                         model.document.currentIndex = index
@@ -889,10 +881,8 @@ private struct WhiteboardPagesView: View {
                         dismiss()
                     } label: {
                         VStack(spacing: 4) {
-                            Image(nsImage: image)
-                                .resizable()
-                                .aspectRatio(16 / 10, contentMode: .fit)
-                                .frame(width: 128)
+                            thumbnail(index)
+                                .frame(width: 128, height: 80)
                                 .clipShape(RoundedRectangle(cornerRadius: 6))
                                 .overlay(RoundedRectangle(cornerRadius: 6)
                                     .strokeBorder(current ? Color.accentColor : Color.primary.opacity(0.15),
@@ -911,15 +901,25 @@ private struct WhiteboardPagesView: View {
                         Button { move(index, by: 1) } label: {
                             Label(L10n.t("Move Later", "往後移"), systemImage: "arrow.right")
                         }
-                        .disabled(index >= thumbnails.count - 1)
+                        .disabled(index >= model.document.pages.count - 1)
                     }
                     .accessibilityLabel(L10n.t("Page \(index + 1)", "第 \(index + 1) 頁"))
                 }
             }
             .padding(14)
         }
-        .frame(maxWidth: 620)
+        .frame(width: min(620, CGFloat(model.document.pages.count) * 138 + 18))
+        .fixedSize(horizontal: false, vertical: true)
         .onAppear(perform: render)
+    }
+
+    @ViewBuilder
+    private func thumbnail(_ index: Int) -> some View {
+        if thumbnails.indices.contains(index) {
+            Image(nsImage: thumbnails[index]).resizable()
+        } else {
+            Color.white
+        }
     }
 
     private func move(_ index: Int, by delta: Int) {
@@ -1038,7 +1038,7 @@ final class WhiteboardController: NSObject, NSWindowDelegate {
             }
             self.window = window
         }
-        NSApp.activate(ignoringOtherApps: true)
+        FocusReturn.keepFocus()
         if window?.isMiniaturized == true { window?.deminiaturize(nil) }
         window?.makeKeyAndOrderFront(nil)
         TeachingState.changed()
@@ -1203,10 +1203,17 @@ final class WhiteboardController: NSObject, NSWindowDelegate {
         return NSBitmapImageRep(cgImage: output).representation(using: .png, properties: [:])
     }
 
+    /// The save dialog leaves no window with the keyboard, so shortcuts such as
+    /// full screen would do nothing until the next click.
+    private func takeKeyboardBack() {
+        if window?.isVisible == true { window?.makeKeyAndOrderFront(nil) }
+    }
+
     func exportPDF() {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.pdf]
         panel.nameFieldStringValue = L10n.t("TeachLens Whiteboard.pdf", "TeachLens 白板.pdf")
+        defer { takeKeyboardBack() }
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
             try WhiteboardRenderer.pdfData(model.document).write(to: url)
@@ -1221,6 +1228,7 @@ final class WhiteboardController: NSObject, NSWindowDelegate {
         panel.allowedContentTypes = [.png]
         panel.nameFieldStringValue = L10n.t("TeachLens Whiteboard Page \(model.document.currentIndex + 1).png",
                                             "TeachLens 白板 第\(model.document.currentIndex + 1)頁.png")
+        defer { takeKeyboardBack() }
         guard panel.runModal() == .OK, let url = panel.url,
               let data = WhiteboardRenderer.pngData(model.document.currentPage, scale: 2) else { return }
         do {

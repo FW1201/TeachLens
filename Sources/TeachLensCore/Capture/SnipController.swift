@@ -378,7 +378,7 @@ final class SnipController {
         Task { @MainActor in
             do {
                 let windows = WindowPicker.windows(on: display)
-                let frame = try await captureService.captureDisplay(display)
+                let frame = try await captureService.captureDisplay(display, showing: .screenshot)
                 self.show(frame: frame, windows: windows)
             } catch {
                 GlassToast.shared.show(symbol: "exclamationmark.triangle.fill",
@@ -419,7 +419,7 @@ final class SnipController {
         }
         window.contentView = view
         window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        FocusReturn.takeFocus()
         window.makeFirstResponder(view)
         view.highlightWindowUnderPointer()
         let cursorLease = CrosshairCursorLease(window: window)
@@ -523,6 +523,7 @@ final class SnipController {
     private func closeWindow() {
         cursorLease?.invalidate()
         cursorLease = nil
+        if window != nil { FocusReturn.giveBack() }
         window?.orderOut(nil)
         window = nil
         selectionView = nil

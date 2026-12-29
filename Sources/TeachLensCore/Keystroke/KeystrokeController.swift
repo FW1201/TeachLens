@@ -560,7 +560,8 @@ final class KeystrokeController: NSObject, NSMenuItemValidation {
         )
         alert.addButton(withTitle: L10n.t("Show Every Key", "顯示每個鍵"))
         alert.addButton(withTitle: decline)
-        NSApp.activate(ignoringOtherApps: true)
+        FocusReturn.takeFocus()
+        defer { FocusReturn.giveBack() }
         guard alert.runModal() == .alertFirstButtonReturn else { return false }
         UserDefaults.standard.set(true, forKey: everyKeyConfirmedKey)
         return true

@@ -66,6 +66,7 @@ final class LiveInk {
         guard let panel else { return }
         rememberPen()
         stopFollowingPointer()
+        EscapeKey.shared.release(self)
         if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
         screenObserver = nil
         palette.hide()
@@ -102,6 +103,7 @@ final class LiveInk {
         panel.acceptsMouseMovedEvents = true
         // Students must see the drawing in a recording and in a shared screen.
         panel.sharingType = .readOnly
+        CaptureContent.drawing.mark(panel)
         panel.setFrame(frame, display: false)
         return panel
     }
@@ -115,6 +117,8 @@ final class LiveInk {
         panel.takesInput = !laser
         if laser {
             followPointer()
+            // The keyboard belongs to the app beneath, all but this one key.
+            EscapeKey.shared.take(for: self) { [weak self] in self?.stop() }
             // Hands the keyboard back to the app beneath.
             if panel.isKeyWindow {
                 panel.orderOut(nil)
@@ -122,6 +126,7 @@ final class LiveInk {
             }
         } else {
             stopFollowingPointer()
+            EscapeKey.shared.release(self)
             panel.makeKeyAndOrderFront(nil)
             panel.makeFirstResponder(view)
         }

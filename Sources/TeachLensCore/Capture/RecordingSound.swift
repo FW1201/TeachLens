@@ -8,6 +8,7 @@ final class SoundTrackInput: @unchecked Sendable {
     let input: AVAssetWriterInput
     /// Where the sound written so far ends, in movie time.
     private var end: CMTime?
+    private var format: CMFormatDescription?
 
     init?(writer: AVAssetWriter, realTime: Bool = true) {
         input = AVAssetWriterInput(mediaType: .audio, outputSettings: Self.settings)
@@ -28,29 +29,56 @@ final class SoundTrackInput: @unchecked Sendable {
     func append(_ buffer: CMSampleBuffer) {
         let start = CMSampleBufferGetPresentationTimeStamp(buffer)
         let length = CMSampleBufferGetDuration(buffer)
+        format = CMSampleBufferGetFormatDescription(buffer) ?? format
         // Clocks jitter a little; only a missing buffer is a hole.
-        if let end, CMTimeSubtract(start, end).seconds > length.seconds / 2, !fill(until: start, like: buffer) { return }
+        if let end {
+            let hole = CMTimeSubtract(start, end).seconds
+            // Too late: `keepUp` has written silence there already.
+            if hole < -length.seconds / 2 { return }
+            if hole > length.seconds / 2, !fill(until: start) { return }
+        }
         guard input.isReadyForMoreMediaData, input.append(buffer) else { return }
         end = CMTimeAdd(start, length)
     }
 
+    /// Writes silence when no sound has come for a while. The writer saves a
+    /// piece of the movie only once every track has reached its end, so one
+    /// quiet track would leave the whole recording unplayable after a crash.
+    func keepUp(with time: CMTime) {
+        guard CMTimeSubtract(time, end ?? .zero).seconds > 2 else { return }
+        if end == nil { end = .zero }
+        if format == nil { format = Self.standardFormat }
+        // Sound still on its way keeps its place.
+        _ = fill(until: CMTimeSubtract(time, CMTime(value: 1, timescale: 1)))
+    }
+
+    private static var standardFormat: CMFormatDescription? {
+        var layout = AudioStreamBasicDescription(
+            mSampleRate: 48_000, mFormatID: kAudioFormatLinearPCM,
+            mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked,
+            mBytesPerPacket: 8, mFramesPerPacket: 1, mBytesPerFrame: 8, mChannelsPerFrame: 2, mBitsPerChannel: 32, mReserved: 0)
+        var format: CMAudioFormatDescription?
+        CMAudioFormatDescriptionCreate(allocator: kCFAllocatorDefault, asbd: &layout, layoutSize: 0, layout: nil,
+                                       magicCookieSize: 0, magicCookie: nil, extensions: nil, formatDescriptionOut: &format)
+        return format
+    }
+
     /// Writes silence up to `start`. False when the writer needs a break; the
     /// rest follows with the next buffer.
-    private func fill(until start: CMTime, like buffer: CMSampleBuffer) -> Bool {
+    private func fill(until start: CMTime) -> Bool {
         while let from = end {
             let missing = CMTimeSubtract(start, from).seconds
             guard missing > 0.001 else { return true }
             guard input.isReadyForMoreMediaData,
-                  let silence = Self.silence(like: buffer, from: from, seconds: min(missing, 1)),
+                  let format, let silence = Self.silence(format, from: from, seconds: min(missing, 1)),
                   input.append(silence) else { return false }
             end = CMTimeAdd(from, CMSampleBufferGetDuration(silence))
         }
         return true
     }
 
-    static func silence(like buffer: CMSampleBuffer, from start: CMTime, seconds: Double) -> CMSampleBuffer? {
-        guard let format = CMSampleBufferGetFormatDescription(buffer),
-              let layout = CMAudioFormatDescriptionGetStreamBasicDescription(format)?.pointee,
+    private static func silence(_ format: CMFormatDescription, from start: CMTime, seconds: Double) -> CMSampleBuffer? {
+        guard let layout = CMAudioFormatDescriptionGetStreamBasicDescription(format)?.pointee,
               layout.mFormatID == kAudioFormatLinearPCM, layout.mSampleRate > 0 else { return nil }
         let frames = max(1, Int((seconds * layout.mSampleRate).rounded()))
         let planes = layout.mFormatFlags & kAudioFormatFlagIsNonInterleaved != 0 ? Int(layout.mChannelsPerFrame) : 1

@@ -130,7 +130,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let display = displayManager.displays().first(where: { $0.id == chosen }) ?? displayManager.activeDisplay() else {
                 throw ScreenCaptureError.displayNotFound
             }
-            return try await captureService.captureDisplay(display).image
+            return try await captureService.captureDisplay(display, showing: .screenshot).image
         }
         CaptureResults.shared.addPictureToWhiteboard = { [weak whiteboardController] in whiteboardController?.addPicture($0) }
         CaptureResults.shared.addTextToWhiteboard = { [weak whiteboardController] in whiteboardController?.addText($0) }
@@ -404,6 +404,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             } else {
                 button.title = "TeachLens"
             }
+            // The icon alone has no name for VoiceOver.
+            button.setAccessibilityLabel("TeachLens")
         }
 
         let menu = NSMenu()

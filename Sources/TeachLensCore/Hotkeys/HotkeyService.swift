@@ -14,7 +14,7 @@ final class HotkeyService {
     private var eventHandlerRef: EventHandlerRef?
     private var problemTask: Task<Void, Never>?
 
-    private static let signature: OSType = "ZITM".utf8.reduce(0) { ($0 << 8) + OSType($1) }
+    nonisolated private static let signature: OSType = "ZITM".utf8.reduce(0) { ($0 << 8) + OSType($1) }
     private static let zoomInID: UInt32 = 1001
     private static let zoomOutID: UInt32 = 1002
     /// The shortcuts already reported as unavailable, so the notice appears
@@ -95,6 +95,7 @@ final class HotkeyService {
                     &hotKeyID
                 )
                 guard parameterStatus == noErr else { return parameterStatus }
+                guard hotKeyID.signature == HotkeyService.signature else { return OSStatus(eventNotHandledErr) }
 
                 let id = hotKeyID.id
                 let service = Unmanaged<HotkeyService>.fromOpaque(userData).takeUnretainedValue()

@@ -4,6 +4,8 @@ import Foundation
 /// `KeystrokeAccuracySelfTests`.
 enum InputMathSelfTests {
     static func run() throws {
+        try testFocusReturn()
+        try testEscapeKey()
         try testScrollSteps()
         try testStrokePoints()
         try testStrokeCurves()
@@ -11,6 +13,35 @@ enum InputMathSelfTests {
 
     private static func expect(_ condition: Bool, _ message: String) throws {
         if !condition { throw SelfTestError.failure("Input math: " + message) }
+    }
+
+    /// The keyboard goes back to the slides, but never away from something that
+    /// opened meanwhile.
+    private static func testFocusReturn() throws {
+        try expect(FocusReturn.isDue(asked: 3, now: 3, isActive: true, inDialog: false),
+                   "Focus: the app beneath should get the keyboard back")
+        try expect(!FocusReturn.isDue(asked: 3, now: 4, isActive: true, inDialog: false),
+                   "Focus: a window opened since then keeps the keyboard")
+        try expect(!FocusReturn.isDue(asked: 3, now: 3, isActive: true, inDialog: true)
+                   && !FocusReturn.isDue(asked: 3, now: 3, isActive: false, inDialog: false),
+                   "Focus: neither a dialog nor another app may lose the keyboard")
+    }
+
+    private static func testEscapeKey() throws {
+        let toolbar = NSObject(), laser = NSObject()
+        var closed: [String] = []
+        var waiting = EscapeKey.Waiting()
+        waiting.add(laser) { closed.append("laser") }
+        waiting.add(toolbar) { closed.append("toolbar") }
+        waiting.callLast()
+        waiting.remove(toolbar)
+        waiting.callLast()
+        waiting.add(laser) { closed.append("laser again") }
+        waiting.callLast()
+        waiting.remove(laser)
+        waiting.callLast()
+        try expect(closed == ["toolbar", "laser", "laser again"] && waiting.isEmpty,
+                   "Esc should close what opened last, once each: \(closed)")
     }
 
     private static func testScrollSteps() throws {

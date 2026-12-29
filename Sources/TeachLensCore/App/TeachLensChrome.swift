@@ -186,3 +186,25 @@ struct ChromeDivider: View {
             .padding(vertical ? .horizontal : .vertical, 3)
     }
 }
+
+/// A menu entry with the system's own checkmark. Drawing one as the icon stopped
+/// working in macOS 27, which hides the icons in menus.
+struct MenuChoice: View {
+    let title: String
+    let symbol: String?
+    let isOn: Bool
+    let choose: () -> Void
+
+    init(_ title: String, _ symbol: String? = nil, isOn: Bool, choose: @escaping () -> Void) {
+        self.title = title
+        self.symbol = symbol
+        self.isOn = isOn
+        self.choose = choose
+    }
+
+    var body: some View {
+        Toggle(isOn: Binding(get: { isOn }, set: { _ in choose() })) {
+            if let symbol { Label(title, systemImage: symbol) } else { Text(title) }
+        }
+    }
+}

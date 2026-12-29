@@ -84,7 +84,8 @@ enum ImageExporter {
         panel.nameFieldStringValue = "\(suggestedName()).png"
         panel.allowedContentTypes = [.png]
         panel.canCreateDirectories = true
-        NSApp.activate(ignoringOtherApps: true)
+        FocusReturn.takeFocus()
+        defer { FocusReturn.giveBack() }
 
         guard panel.runModal() == .OK, let url = panel.url else { return nil }
         do {
@@ -118,7 +119,8 @@ enum ImageExporter {
                 return url
             }
         } catch {
-            NSApp.activate(ignoringOtherApps: true)
+            FocusReturn.takeFocus()
+            defer { FocusReturn.giveBack() }
             NSAlert(error: error).runModal()
             return nil
         }

@@ -69,7 +69,7 @@ final class OverlayWindowController {
         // Activate the app so NSCursor.hide() takes effect immediately; as a
         // menu-bar accessory the app is otherwise inactive and the hidden cursor
         // would stay visible until the first click or mouse move.
-        NSApp.activate(ignoringOtherApps: true)
+        FocusReturn.takeFocus()
         window.makeFirstResponder(canvasView)
         self.canvasView = canvasView
         self.window = window
@@ -215,6 +215,7 @@ final class OverlayWindowController {
         viewportController = nil
         commandSink = nil
         self.window = nil
+        FocusReturn.giveBack()
 
         // Defer the final close so the window and its content view are not
         // deallocated while still unwinding the key event that triggered exit.

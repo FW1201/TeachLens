@@ -149,7 +149,7 @@ final class BreakTimerController {
         )
         window.contentView = timerView
         window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        FocusReturn.takeFocus()
         window.makeKey()
         window.makeFirstResponder(timerView)
 
@@ -172,6 +172,7 @@ final class BreakTimerController {
         window.orderOut(nil)
         self.window = nil
         timerView = nil
+        FocusReturn.giveBack()
         let completion = onFinished
         onFinished = nil
         DispatchQueue.main.async {

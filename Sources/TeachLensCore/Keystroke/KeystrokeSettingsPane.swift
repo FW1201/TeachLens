@@ -15,6 +15,13 @@ struct KeystrokeSettingsPane: View {
     @StateObject private var customRecorder = KeyComboRecorder()
     @State private var permissionGranted = InputMonitoringPermission.isGranted
     @State private var presentationDisplay: CGDirectDisplayID = PresentationDisplay.selectedID
+    @FocusState private var customField: CustomField?
+
+    /// The fields of one custom shortcut, so that Tab goes from the caption to
+    /// the Windows shortcut of the same row, also in a row just added.
+    private enum CustomField: Hashable {
+        case caption(UUID), windows(UUID)
+    }
 
     var body: some View {
         Form {
@@ -136,9 +143,16 @@ struct KeystrokeSettingsPane: View {
                         TextField(L10n.t("Caption", "說明"), text: $entry.label,
                                   prompt: Text(L10n.t("e.g. Brush tool", "例：筆刷工具")))
                             .labelsHidden()
+                            .focused($customField, equals: .caption(entry.id))
+                            .onKeyPress(keys: [.tab], phases: .down) { press in
+                                guard press.modifiers.isEmpty else { return .ignored }
+                                customField = .windows(entry.id)
+                                return .handled
+                            }
                         TextField(L10n.t("Windows", "Windows 對照"), text: $entry.windows,
                                   prompt: Text(L10n.t("Windows (optional)", "Windows（選填）")))
                             .labelsHidden()
+                            .focused($customField, equals: .windows(entry.id))
                             .frame(maxWidth: 130)
                         Button {
                             draft.customShortcuts.removeAll { $0.id == entry.id }
@@ -157,7 +171,10 @@ struct KeystrokeSettingsPane: View {
                             if let index = draft.customShortcuts.firstIndex(where: { $0.keySet == Set(keys.map(CustomShortcut.normalized)) }) {
                                 draft.customShortcuts[index].keys = keys
                             } else {
-                                draft.customShortcuts.append(CustomShortcut(keys: keys))
+                                let added = CustomShortcut(keys: keys)
+                                draft.customShortcuts.append(added)
+                                // Its caption comes next; the row has to exist first.
+                                DispatchQueue.main.async { customField = .caption(added.id) }
                             }
                         }
                     }

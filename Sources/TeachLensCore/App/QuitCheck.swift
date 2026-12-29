@@ -61,7 +61,8 @@ enum QuitCheck {
             alert.addButton(withTitle: L10n.t("Quit Anyway", "直接結束")).hasDestructiveAction = true
         }
         if let icon = TeachLensAppIcon.standardIcon() { alert.icon = icon }
-        NSApp.activate(ignoringOtherApps: true)
+        FocusReturn.takeFocus()
+        defer { FocusReturn.giveBack() }
         switch alert.runModal() {
         case .alertFirstButtonReturn: return .accept(offer)
         case .alertThirdButtonReturn: return .quit

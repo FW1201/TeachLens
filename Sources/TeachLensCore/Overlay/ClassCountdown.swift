@@ -111,7 +111,8 @@ final class ClassCountdown {
         alert.addButton(withTitle: L10n.t("Start", "開始"))
         alert.addButton(withTitle: L10n.t("Cancel", "取消"))
         alert.window.initialFirstResponder = field
-        NSApp.activate(ignoringOtherApps: true)
+        FocusReturn.takeFocus()
+        defer { FocusReturn.giveBack() }
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         guard let seconds = CountdownLength.seconds(from: field.stringValue) else { return NSSound.beep() }
         start(seconds: seconds)
@@ -275,6 +276,7 @@ final class ClassCountdown {
         panel.hidesOnDeactivate = false
         // Students should see the countdown in shared screens and recordings.
         panel.sharingType = .readOnly
+        CaptureContent.screenshot.mark(panel)
         panel.contentView = FirstClickHostingView(rootView: CountdownView(model: model))
         self.panel = panel
         return panel
@@ -338,9 +340,7 @@ private struct CountdownView: View {
             .onEnded { _ in ClassCountdown.shared.endDrag() })
         .contextMenu {
             ForEach(CountdownSize.allCases) { size in
-                Button { ClassCountdown.shared.setSize(size) } label: {
-                    if size.scale == scale { Label(size.title, systemImage: "checkmark") } else { Text(size.title) }
-                }
+                MenuChoice(size.title, isOn: size.scale == scale) { ClassCountdown.shared.setSize(size) }
             }
             Divider()
             Button(L10n.t("Back to the Top-Right Corner", "回到右上角")) { ClassCountdown.shared.resetPosition() }

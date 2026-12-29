@@ -338,6 +338,7 @@ final class SpotlightController: NSObject, NSMenuItemValidation {
         stopWaiting()
         let timer = Timer(timeInterval: showsSomething ? 0.2 : 0.1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
+                self?.makeRoomForDialog()
                 guard let self, !self.tracking, NSEvent.mouseLocation != self.lastPoint else { return }
                 self.startTracking()
             }
@@ -354,6 +355,12 @@ final class SpotlightController: NSObject, NSMenuItemValidation {
             MainActor.assumeIsolated { self?.startTracking() }
             return event
         }) { wakeMonitors.append(local) }
+    }
+
+    /// TeachLens's own questions lie under the dimming and would be hard to read.
+    private func makeRoomForDialog() {
+        let opacity: CGFloat = NSApp.modalWindow == nil ? 1 : 0
+        if let panel, panel.alphaValue != opacity { panel.alphaValue = opacity }
     }
 
     private func stopWaiting() {

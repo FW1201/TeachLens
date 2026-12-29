@@ -41,6 +41,7 @@ final class QRCodeWindow {
         panel.isReleasedWhenClosed = false
         panel.hidesOnDeactivate = false
         panel.isMovableByWindowBackground = true
+        CaptureContent.screenshot.mark(panel)
         panel.onClose = { [weak self] in self?.close() }
         let view = FirstClickHostingView(rootView: QRCodeView(code: code, text: text, side: side) { [weak self] in self?.close() })
         panel.contentView = view

@@ -98,6 +98,7 @@ public enum SelfTestRunner {
         try testPanoramaFixedHeaderSuppression()
         try testPanoramaFooterDoesNotAttractSmallShift()
         try testPanoramaFixedFooterSuppression()
+        try testPanoramaPaleFooterEdge()
         try testPanoramaSkipsRepeatedCaptures()
         try testPanoramaRejectsStationaryRepaintShift()
         try testPanoramaKeepsScrollBesideStaticContent()
@@ -1714,6 +1715,34 @@ public enum SelfTestRunner {
     /// Sticky bottom controls should be locked to the final viewport only. If
     /// earlier frame footers are composited, their toolbar pixels appear as
     /// repeated bands through the document body.
+    /// A light grey bar with a fainter edge above it, as at the bottom of many
+    /// windows: the edge must not stay behind as a line at every seam.
+    private static func testPanoramaPaleFooterEdge() throws {
+        let width = 320, height = 240, edge = 6, bar = 18, step = 44, count = 8
+        func page(_ x: Int, _ y: Int) -> UInt8 {
+            let hash = (UInt32(x / 4) &* 747_796_405) ^ (UInt32(y / 2) &* 2_891_336_453)
+            return x < 40 && y % 24 < 14 && (hash >> 13) % 3 == 0 ? 30 : 255
+        }
+        let frames = (0..<count).map { k -> PanoramaStitcher.Frame in
+            var pixels = [UInt8](repeating: 255, count: width * height * 4)
+            for y in 0..<height {
+                for x in 0..<width {
+                    let value: UInt8 = y >= height - bar ? 229 : y >= height - bar - edge ? 241 : page(x, y + k * step)
+                    for channel in 0..<3 { pixels[(y * width + x) * 4 + channel] = value }
+                }
+            }
+            return PanoramaStitcher.Frame(width: width, height: height, pixels: pixels)
+        }
+        guard let stitched = PanoramaStitcher.stitch(frames: frames) else {
+            throw SelfTestError.failure("Panorama with a pale footer returned no image")
+        }
+        let faint = (0..<(stitched.height - bar - edge)).filter { y in
+            (0..<width).allSatisfy { stitched.pixels[(y * width + $0) * 4] == 241 }
+        }
+        try expect(stitched.height == height + step * (count - 1) && faint.isEmpty,
+                   "Expected no line from the footer's edge at the seams, height \(stitched.height), lines at \(faint)")
+    }
+
     private static func testPanoramaFixedFooterSuppression() throws {
         let width = 320
         let frameHeight = 240

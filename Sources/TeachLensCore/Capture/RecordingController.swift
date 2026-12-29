@@ -39,8 +39,6 @@ private final class RecordingEngine: @unchecked Sendable {
     private var sourceStartTime: CMTime?
     private var sessionStarted = false
     private var hasVideoSample = false
-    private var systemAudioStarted = false
-    private var micStarted = false
     private var lastVideoPresentationTime: CMTime?
     private var lastVideoDuration = recordingSyntheticFrameDuration
     private var finished = false
@@ -52,6 +50,9 @@ private final class RecordingEngine: @unchecked Sendable {
     /// The newest picture that arrived during a pause. It opens the next part,
     /// because a still screen sends no new picture when recording resumes.
     private var heldFrame: SampleBufferBox?
+    /// The picture on screen, repeated while nothing on it changes.
+    private var lastFrame: SampleBufferBox?
+    private var keepAlive: DispatchSourceTimer?
 
     init(url: URL, width: Int, height: Int, systemAudio: Bool, microphone: Bool,
          onFailure: @escaping @Sendable () -> Void) throws {
@@ -81,9 +82,33 @@ private final class RecordingEngine: @unchecked Sendable {
         await withCheckedContinuation { continuation in
             queue.async {
                 self.writer.startWriting()
+                self.startKeepAlive()
                 continuation.resume()
             }
         }
+    }
+
+    private func startKeepAlive() {
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + 1, repeating: 1)
+        timer.setEventHandler { [weak self] in self?.keepTracksGoing() }
+        timer.resume()
+        keepAlive = timer
+    }
+
+    /// The writer saves a piece of the movie only once every track has reached
+    /// its end. A slide that never changes or a computer without sound would
+    /// hold that up, and a crash would take everything recorded meanwhile.
+    private func keepTracksGoing() {
+        guard !finished, sessionStarted, writer.status == .writing,
+              let now = movieTime(for: CMClockGetTime(CMClockGetHostTimeClock())) else { return }
+        if let lastFrame, let shown = lastVideoPresentationTime, CMTimeSubtract(now, shown).seconds > 3,
+           let again = retimedSampleBuffer(lastFrame.buffer,
+                                           presentationTime: monotonic(CMTimeSubtract(now, CMTime(value: 1, timescale: 2)))) {
+            appendVideoOnQueue(again)
+        }
+        systemAudio?.keepUp(with: now)
+        microphone?.keepUp(with: now)
     }
 
     func pause(at time: CMTime) {
@@ -150,14 +175,6 @@ private final class RecordingEngine: @unchecked Sendable {
         queue.async {
             guard self.sessionStarted, !self.finished, self.writer.status == .writing,
                   let track = self.systemAudio else { return }
-            // Avoid creating an entirely-silent track by dropping leading silent
-            // buffers until the first real audio; once audio has started, append
-            // every buffer (including later silence) so the timeline stays
-            // continuous.
-            if !self.systemAudioStarted {
-                guard self.hasNonZeroAudioSamples(box.buffer) else { return }
-                self.systemAudioStarted = true
-            }
             guard let sampleBuffer = self.retimedAudioSampleBuffer(box.buffer) else { return }
             track.append(sampleBuffer)
         }
@@ -168,10 +185,6 @@ private final class RecordingEngine: @unchecked Sendable {
         queue.async {
             guard self.sessionStarted, !self.finished, self.writer.status == .writing,
                   let track = self.microphone else { return }
-            if !self.micStarted {
-                guard self.hasNonZeroAudioSamples(box.buffer) else { return }
-                self.micStarted = true
-            }
             let writerSource = self.limitedMicrophoneSampleBuffer(box.buffer) ?? box.buffer
             guard let sampleBuffer = self.retimedAudioSampleBuffer(writerSource, capturedAt: time) else { return }
             track.append(sampleBuffer)
@@ -191,6 +204,8 @@ private final class RecordingEngine: @unchecked Sendable {
                 return
             }
             self.finished = true
+            self.keepAlive?.cancel()
+            self.lastFrame = nil
             if let endTime = self.endSessionTime() {
                 self.writer.endSession(atSourceTime: endTime)
             }
@@ -215,6 +230,7 @@ private final class RecordingEngine: @unchecked Sendable {
         }
         if videoInput.isReadyForMoreMediaData, videoInput.append(sampleBuffer) {
             hasVideoSample = true
+            lastFrame = SampleBufferBox(buffer: sampleBuffer)
             lastVideoPresentationTime = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
             lastVideoDuration = effectiveDuration(for: sampleBuffer)
         }
@@ -362,27 +378,6 @@ private final class RecordingEngine: @unchecked Sendable {
         ) == noErr else { return sampleBuffer }
 
         return limitedSampleBuffer
-    }
-
-    private func hasNonZeroAudioSamples(_ sampleBuffer: CMSampleBuffer) -> Bool {
-        guard let formatDescription = CMSampleBufferGetFormatDescription(sampleBuffer),
-              CMFormatDescriptionGetMediaType(formatDescription) == kCMMediaType_Audio,
-              let blockBuffer = CMSampleBufferGetDataBuffer(sampleBuffer) else { return true }
-        let length = CMBlockBufferGetDataLength(blockBuffer)
-        guard length > 0 else { return false }
-
-        var data = Data(count: length)
-        let status = data.withUnsafeMutableBytes { rawBuffer in
-            guard let baseAddress = rawBuffer.baseAddress else { return kCMBlockBufferBadPointerParameterErr }
-            return CMBlockBufferCopyDataBytes(
-                blockBuffer,
-                atOffset: 0,
-                dataLength: length,
-                destination: baseAddress
-            )
-        }
-        guard status == noErr else { return true }
-        return data.contains { $0 != 0 }
     }
 
     private func effectiveDuration(for sampleBuffer: CMSampleBuffer) -> CMTime {
@@ -735,7 +730,8 @@ final class RecordingController {
                                        "不錄的話，影片裡不會有你的聲音。之後可在「設定 ▸ 錄影」更改。")
         alert.addButton(withTitle: L10n.t("Record My Voice", "錄進我的聲音"))
         alert.addButton(withTitle: L10n.t("Screen Only", "只錄畫面"))
-        NSApp.activate(ignoringOtherApps: true)
+        FocusReturn.takeFocus()
+        defer { FocusReturn.giveBack() }
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         settings.recordMicrophone = true
         settingsStore.save(settings)
@@ -865,7 +861,8 @@ final class RecordingController {
         configuration.sampleRate = 48_000
         configuration.channelCount = 2
         configuration.minimumFrameInterval = CMTime(value: 1, timescale: 30)
-        configuration.queueDepth = 5
+        // One more than usual: the engine holds on to the picture on screen.
+        configuration.queueDepth = 6
 
         let wantsSystemAudio = settings.recordSystemAudio
         if wantsSystemAudio {
@@ -1081,7 +1078,7 @@ final class RecordingController {
     }
 
     private func captureFallbackFrame(display: DisplayDescriptor, sourceRect: CGRect?) async throws -> CGImage {
-        let frame = try await captureService.captureDisplay(display, overlays: true)
+        let frame = try await captureService.captureDisplay(display, showing: .everything)
         guard let sourceRect else { return frame.image }
         let scale = display.scaleFactor
         let pixelRect = CGRect(
@@ -1158,7 +1155,8 @@ final class RecordingController {
         panel.nameFieldStringValue = "\(ImageExporter.suggestedName()).\(video.pathExtension)"
         panel.allowedContentTypes = [video.pathExtension == "mov" ? .quickTimeMovie : .mpeg4Movie]
         panel.canCreateDirectories = true
-        NSApp.activate(ignoringOtherApps: true)
+        FocusReturn.takeFocus()
+        defer { FocusReturn.giveBack() }
 
         guard panel.runModal() == .OK, let destination = panel.url else {
             decideUnsaved(video, original: original)
@@ -1185,7 +1183,8 @@ final class RecordingController {
         alert.addButton(withTitle: L10n.t("Save…", "儲存…"))
         alert.addButton(withTitle: L10n.t("Keep for Later", "先保留"))
         alert.addButton(withTitle: L10n.t("Delete", "刪除")).hasDestructiveAction = true
-        NSApp.activate(ignoringOtherApps: true)
+        FocusReturn.takeFocus()
+        defer { FocusReturn.giveBack() }
         switch alert.runModal() {
         case .alertFirstButtonReturn:
             save(video, original: original)
@@ -1234,7 +1233,8 @@ final class RecordingController {
         open.allowedContentTypes = [.mpeg4Movie, .quickTimeMovie]
         open.canChooseDirectories = false
         open.allowsMultipleSelection = false
-        NSApp.activate(ignoringOtherApps: true)
+        FocusReturn.takeFocus()
+        defer { FocusReturn.giveBack() }
         guard open.runModal() == .OK, let url = open.url else { return }
         let editor = VideoClipEditorController()
         self.clipEditor = editor
@@ -1264,7 +1264,8 @@ final class RecordingController {
         panel.nameFieldStringValue = "\(ImageExporter.suggestedName()).mp4"
         panel.allowedContentTypes = [.mpeg4Movie]
         panel.canCreateDirectories = true
-        NSApp.activate(ignoringOtherApps: true)
+        FocusReturn.takeFocus()
+        defer { FocusReturn.giveBack() }
 
         let action = Self.trimSaveAction(editedURL: editedURL, originalURL: originalURL)
         if panel.runModal() == .OK, let destination = panel.url {
@@ -1307,11 +1308,12 @@ final class RecordingController {
                     cursorLease = nil
                     holder?.orderOut(nil)
                     holder = nil
+                    FocusReturn.giveBack()
                     completion(rect)
                 }
                 window.contentView = view
                 window.makeKeyAndOrderFront(nil)
-                NSApp.activate(ignoringOtherApps: true)
+                FocusReturn.takeFocus()
                 window.makeFirstResponder(view)
                 cursorLease = CrosshairCursorLease(window: window)
                 cursorLease?.activate()

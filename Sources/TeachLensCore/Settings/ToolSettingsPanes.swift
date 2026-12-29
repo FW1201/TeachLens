@@ -258,6 +258,7 @@ final class ToolSettingsModel: NSObject, ObservableObject {
     func finishRecording() {
         if let monitor { NSEvent.removeMonitor(monitor) }
         monitor = nil
+        conflict = nil
         if recording != nil {
             recording = nil
             ShortcutCapture.end()
@@ -435,7 +436,7 @@ private struct PathRow: View {
     var body: some View {
         LabeledContent(title) {
             HStack(spacing: 8) {
-                Text(path.isEmpty ? L10n.t("No file selected", "尚未選擇檔案") : (path as NSString).lastPathComponent)
+                Text(path.isEmpty ? L10n.t("No file selected", "尚未選擇檔案") : FileManager.default.displayName(atPath: (path as NSString).expandingTildeInPath))
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .foregroundStyle(.secondary)
@@ -537,7 +538,7 @@ struct DrawToolPane: View {
                 tip("square.on.circle", L10n.t("Shapes", "圖形"),
                     L10n.t("Shift: line · Control: box · Tab: ellipse · Shift+Control: arrow",
                            "Shift 直線 · Control 矩形 · Tab 橢圓 · Shift+Control 箭頭"))
-                tip("rectangle.inset.filled", L10n.t("Board", "板面"), L10n.t("Ctrl+W white / Ctrl+K black", "Ctrl+W 白板／Ctrl+K 黑板"))
+                tip("rectangle.inset.filled", L10n.t("Board", "板面"), L10n.t("Control+W: white · Control+K: black", "Control+W 白板 · Control+K 黑板"))
             }
         }
     }
@@ -563,8 +564,11 @@ struct TypeToolPane: View {
                 }
                 let preview = SettingsWindowController.fontSamplePreviewFont(name: model.settings.typingFontName,
                                                                             size: model.settings.typingFontSize)
-                Text(L10n.t("Sample — \(preview.displayName ?? preview.fontName) \(Int(model.settings.typingFontSize))pt",
-                            "範例 — \(preview.displayName ?? preview.fontName) \(Int(model.settings.typingFontSize))pt"))
+                // The system font's own name starts with a dot and means nothing.
+                let name = preview.familyName?.hasPrefix(".") != false
+                    ? L10n.t("System Font", "系統字體") : preview.displayName ?? preview.fontName
+                Text(L10n.t("Sample — \(name) \(Int(model.settings.typingFontSize)) pt",
+                            "範例 — \(name) \(Int(model.settings.typingFontSize)) pt"))
                     .font(Font(preview as CTFont))
                     .lineLimit(1)
             }

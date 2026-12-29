@@ -21,6 +21,7 @@ final class CaptureResults: ObservableObject {
         let date = Date()
         let content: Content
         let thumbnail: NSImage?
+        var pixelSize: CGSize?
     }
 
     /// Newest first. Only TeachLens's own captures, never the clipboard at large.
@@ -132,7 +133,8 @@ final class CaptureResults: ObservableObject {
     @discardableResult
     private func remember(_ image: CGImage, scale: CGFloat) -> Item? {
         guard let png = ImageExporter.pngData(image, scale: scale) else { return nil }
-        let item = Item(content: .picture(png: png, scale: scale), thumbnail: Self.thumbnail(of: image))
+        let item = Item(content: .picture(png: png, scale: scale), thumbnail: Self.thumbnail(of: image),
+                        pixelSize: CGSize(width: image.width, height: image.height))
         insert(item)
         return item
     }

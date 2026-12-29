@@ -627,6 +627,9 @@ final class CaptionController: NSObject, NSMenuItemValidation {
             panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
             let hosting = NSHostingView(rootView: CaptionOverlayView(model: model))
             hosting.autoresizingMask = [.width, .height]
+            // Otherwise the panel shrinks to its content while there is no text,
+            // and the next caption is squeezed into a strip at the left edge.
+            hosting.sizingOptions = []
             panel.contentView = hosting
             self.panel = panel
         }
@@ -657,7 +660,8 @@ final class CaptionController: NSObject, NSMenuItemValidation {
         let panel = NSSavePanel()
         panel.nameFieldStringValue = "\(name).\(format)"
         panel.allowedContentTypes = [UTType(filenameExtension: format) ?? .plainText]
-        NSApp.activate(ignoringOtherApps: true)
+        FocusReturn.takeFocus()
+        defer { FocusReturn.giveBack() }
         guard panel.runModal() == .OK, let url = panel.url else { return false }
         let body: String
         switch format {
@@ -756,7 +760,8 @@ final class CaptionController: NSObject, NSMenuItemValidation {
         clear.hasDestructiveAction = true
         clear.keyEquivalent = ""
         alert.addButton(withTitle: L10n.t("Cancel", "取消")).keyEquivalent = "\r"
-        NSApp.activate(ignoringOtherApps: true)
+        FocusReturn.takeFocus()
+        defer { FocusReturn.giveBack() }
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         eraseTranscript()
     }
