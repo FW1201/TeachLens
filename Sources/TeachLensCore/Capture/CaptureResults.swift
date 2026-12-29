@@ -274,19 +274,21 @@ private struct CaptureCardView: View {
                     .font(.system(size: 13, weight: .semibold, design: .rounded))
                 Spacer(minLength: 0)
                 Button { model.hide() } label: {
-                    Image(systemName: "xmark").font(.system(size: 10, weight: .bold)).foregroundStyle(.secondary)
+                    Image(systemName: "xmark")
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(ChromeIconButtonStyle())
+                .environment(\.chromeIconScale, 0.8)
                 .accessibilityLabel(L10n.t("Close", "關閉"))
             }
             preview
             HStack(spacing: 6) { actions }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
+                .teachLensButtons()
         }
         .frame(width: Self.width)
         .padding(14)
-        .chromeSurface(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .chromeSurface(RoundedRectangle(cornerRadius: TeachLensChrome.panelCorner, style: .continuous))
         .padding(14)
         .onHover { model.hovering($0) }
         .opacity(model.visible ? 1 : 0)

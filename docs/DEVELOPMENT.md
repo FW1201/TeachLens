@@ -53,8 +53,9 @@ zsh Scripts/build-app.sh release
 ```
 
 Local bundles default to version `1.0`. Set `TEACHLENS_VERSION` to stamp a
-specific dotted-numeric version into both `CFBundleShortVersionString` and
-`CFBundleVersion`:
+specific version. `CFBundleShortVersionString` gets its numeric part, and
+`CFBundleVersion` a build number that grows with every release, pre-releases
+included (`1.3.0-beta.10` is `10300.210`, `1.3.0` is `10300.900`):
 
 ```sh
 TEACHLENS_VERSION=1.2.0 zsh Scripts/build-app.sh release
@@ -65,6 +66,32 @@ defaults read "$PWD/.build/TeachLens (Dev).app/Contents/Info" CFBundleVersion
 GitHub Actions supplies `TEACHLENS_VERSION` from `VERSION`, a release tag, or
 the manual workflow input. Values must contain two or three numeric components,
 such as `1.2` or `1.2.0`; malformed values fail before compilation or signing.
+
+## Signing and notarization (prepared, not in use yet)
+
+Releases are ad-hoc signed until the Developer ID Application certificate
+exists. Only the account holder can create it.
+
+On the owner's Mac, once the certificate is in the keychain:
+
+1. Store the sign-in for Apple's notary service once. It asks for an
+   app-specific password: `xcrun notarytool store-credentials teachlens`
+2. Build with `TEACHLENS_SIGN_IDENTITY="Developer ID Application: … (TEAMID)"`,
+   `TEACHLENS_VERSION="$(cat VERSION)"` and `zsh Scripts/build-app.sh release`.
+   The bundle id stays `io.github.fw1201.teachlens`.
+3. With the same identity and `TEACHLENS_NOTARY_PROFILE=teachlens`:
+   `zsh Scripts/notarize.sh .build/TeachLens.app "TeachLens X" .build/TeachLens-X.dmg`.
+   It checks the signature, notarizes and staples both the app and the DMG.
+
+On GitHub, set the repository variable `TEACHLENS_NOTARIZE` to `true` and add
+the secrets `DEVELOPER_ID_IDENTITY`, `DEVELOPER_ID_CERTIFICATE_BASE64`,
+`DEVELOPER_ID_CERTIFICATE_PASSWORD`, `APPLE_ID`, `APPLE_TEAM_ID` and
+`APPLE_APP_PASSWORD`. With the first notarized release, replace step 3 of the
+install section in the README, its first FAQ entry, and the requirements table
+with the text in `docs/plans/2026-12-30-release-readiness.md`.
+
+The release workflow skips a version that is already published, so a release
+made by hand is not built again.
 
 ## Build Variants
 

@@ -272,6 +272,9 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTableViewDat
                              forSegment: index)
             control.setImageScaling(.scaleProportionallyDown, forSegment: index)
         }
+        #if compiler(>=6.2)
+        if #available(macOS 26.0, *) { control.borderShape = .capsule }
+        #endif
         control.selectedSegment = 0
         control.identifier = NSUserInterfaceItemIdentifier(id)
         groupSwitchers[id] = (control, tabs, members)
@@ -318,12 +321,12 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTableViewDat
     }
 
     private func hostToolPane<V: View>(_ pane: V) -> NSView {
-        NSHostingView(rootView: pane)
+        SettingsHostingView(rootView: pane)
     }
 
     private func hostTeachingPane<V: View>(_ make: (TeachingControllers) -> V) -> NSView {
         guard let teaching else { return NSView() }
-        return NSHostingView(rootView: make(teaching).settingsPaneFrame())
+        return SettingsHostingView(rootView: make(teaching).settingsPaneFrame())
     }
 
     /// Rebuilds the window in the newly chosen language.
@@ -412,11 +415,12 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTableViewDat
         outer.translatesAutoresizingMaskIntoConstraints = false
 
         let container = NSView()
+        WindowBackdrop.install(in: container)
         container.addSubview(outer)
         NSLayoutConstraint.activate([
             outer.leadingAnchor.constraint(equalTo: container.leadingAnchor),
             outer.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            outer.topAnchor.constraint(equalTo: container.topAnchor),
+            outer.topAnchor.constraint(equalTo: container.safeAreaLayoutGuide.topAnchor),
             outer.bottomAnchor.constraint(equalTo: container.bottomAnchor)
         ])
 
@@ -427,6 +431,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTableViewDat
             defer: false
         )
         window.title = "TeachLens"
+        window.useTeachLensChrome()
         window.contentViewController = makeSplitViewController(content: container)
         window.isReleasedWhenClosed = false
         window.delegate = self
@@ -459,7 +464,10 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTableViewDat
         let contentController = NSViewController()
         contentController.view = content
 
-        let sidebarItem = NSSplitViewItem(sidebarWithViewController: sidebarController)
+        // Not a system sidebar: that draws a surface of its own, unlike the
+        // rest of the window.
+        let sidebarItem = NSSplitViewItem(viewController: sidebarController)
+        sidebarItem.holdingPriority = .defaultHigh
         sidebarItem.canCollapse = false
         sidebarItem.minimumThickness = Self.sidebarWidth
         sidebarItem.maximumThickness = Self.sidebarWidth
@@ -474,6 +482,8 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTableViewDat
         let tableView = NSTableView()
         tableView.headerView = nil
         tableView.style = .sourceList
+        tableView.backgroundColor = .clear // the window's backdrop shows through
+        tableView.floatsGroupRows = false
         tableView.rowHeight = Self.sidebarRowHeight
         tableView.selectionHighlightStyle = .regular
         tableView.allowsEmptySelection = false
@@ -488,6 +498,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTableViewDat
         scrollView.documentView = tableView
         scrollView.hasVerticalScroller = true
         scrollView.autohidesScrollers = true
+        if SettingsScrollers.showOnlyWhileScrolling { scrollView.scrollerStyle = .overlay }
         scrollView.drawsBackground = false
         scrollView.automaticallyAdjustsContentInsets = true
 
@@ -497,6 +508,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTableViewDat
         // The product/copyright/link block sits at the foot of the sidebar.
         let footer = makeFooter(maxWidth: Self.sidebarWidth - 16)
         let container = NSView()
+        WindowBackdrop.install(in: container)
         container.addSubview(scrollView)
         container.addSubview(footer)
         scrollView.translatesAutoresizingMaskIntoConstraints = false
@@ -678,7 +690,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTableViewDat
             loadAppSettings: { store.load() }
         )
         .settingsPaneFrame()
-        return NSHostingView(rootView: pane)
+        return SettingsHostingView(rootView: pane)
     }
 
     private func makeSpotlightTab() -> NSView {
@@ -686,7 +698,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTableViewDat
         let store = settingsStore
         let pane = SpotlightSettingsPane(controller: spotlightController, loadAppSettings: { store.load() })
             .settingsPaneFrame()
-        return NSHostingView(rootView: pane)
+        return SettingsHostingView(rootView: pane)
     }
 
     /// Font used for the Type pane's live "Sample" preview. Uses the selected
@@ -700,7 +712,63 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTableViewDat
 extension View {
     /// The size every settings pane shares: fixed width, and as tall as the window allows.
     func settingsPaneFrame() -> some View {
-        frame(width: SettingsWindowController.contentWidth)
+        teachLensButtons()
+            .frame(width: SettingsWindowController.contentWidth)
             .frame(minHeight: 460, idealHeight: 460, maxHeight: .infinity)
+    }
+}
+
+/// With a mouse connected, macOS keeps scroll bars on screen all the time. In
+/// Settings they appear only while scrolling, unless the teacher chose
+/// "Always" in System Settings.
+@MainActor
+enum SettingsScrollers {
+    static var showOnlyWhileScrolling: Bool {
+        UserDefaults.standard.string(forKey: "AppleShowScrollBars") != "Always"
+    }
+
+    static func apply(to view: NSView) {
+        guard showOnlyWhileScrolling else { return }
+        if let scrollView = view as? NSScrollView, scrollView.scrollerStyle != .overlay {
+            scrollView.scrollerStyle = .overlay
+        }
+        view.subviews.forEach(apply)
+    }
+}
+
+/// Hosts one pane. SwiftUI makes the scroll view itself and sets its style after
+/// laying out, and macOS resets it whenever a mouse is connected or removed.
+final class SettingsHostingView<Content: View>: NSHostingView<Content> {
+    private var styleObserver: NSObjectProtocol?
+    private var isApplyPending = false
+
+    override func layout() {
+        super.layout()
+        applySoon()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if let styleObserver { NotificationCenter.default.removeObserver(styleObserver) }
+        styleObserver = nil
+        guard window != nil else { return }
+        applySoon()
+        styleObserver = NotificationCenter.default.addObserver(
+            forName: NSScroller.preferredScrollerStyleDidChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.applySoon() }
+        }
+    }
+
+    private func applySoon() {
+        guard !isApplyPending else { return }
+        isApplyPending = true
+        RunLoop.main.perform(inModes: [.common]) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.isApplyPending = false
+                SettingsScrollers.apply(to: self)
+            }
+        }
     }
 }

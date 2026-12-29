@@ -137,15 +137,15 @@ private struct PenPaletteView: View {
                 button(tool.symbol, tool.help, isOn: !model.laser && model.tool == tool) { run(.tool(tool)) }
             }
             ChromeDivider(vertical: false)
-            LazyVGrid(columns: [GridItem(.fixed(18), spacing: 5), GridItem(.fixed(18))], spacing: 5) {
+            LazyVGrid(columns: [GridItem(.fixed(20), spacing: 4), GridItem(.fixed(20))], spacing: 5) {
                 ForEach(PenPalette.colors, id: \.self) { color in swatch(color) }
             }
-            .frame(width: 41)
+            .frame(width: 44)
             ChromeDivider(vertical: false)
-            LazyVGrid(columns: [GridItem(.fixed(18), spacing: 5), GridItem(.fixed(18))], spacing: 5) {
+            LazyVGrid(columns: [GridItem(.fixed(20), spacing: 4), GridItem(.fixed(20))], spacing: 5) {
                 ForEach(Array(PenPalette.widths.enumerated()), id: \.offset) { index, width in widthDot(width, index: index) }
             }
-            .frame(width: 41)
+            .frame(width: 44)
             ChromeDivider(vertical: false)
             button("arrow.uturn.backward", L10n.t("Undo (⌘Z)", "復原（⌘Z）")) { run(.undo) }
             button("trash", L10n.t("Clear all (E) — Undo brings it back", "全部清除（E），按復原可救回")) { run(.clear) }
@@ -153,7 +153,7 @@ private struct PenPaletteView: View {
         }
         .padding(.vertical, 10)
         .padding(.horizontal, 7)
-        .chromeSurface(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .chromeSurface(RoundedRectangle(cornerRadius: TeachLensChrome.panelCorner, style: .continuous))
         .padding(8)
         // Out of the way while a stroke is being drawn.
         .opacity(model.stroking ? 0.25 : 1)
@@ -172,12 +172,8 @@ private struct PenPaletteView: View {
         let isOn = model.width == width
         let title = WhiteboardView.widthTitle(WhiteboardModel.widths[index])
         return Button { run(.width(width)) } label: {
-            Circle()
-                .fill(Color.primary)
-                .frame(width: 4 + CGFloat(index) * 3, height: 4 + CGFloat(index) * 3)
-                .frame(width: 18, height: 18)
+            ChromeWidthDot(step: index)
                 .overlay { if isOn { Circle().strokeBorder(Color.accentColor, lineWidth: 2) } }
-                .contentShape(Circle())
         }
         .buttonStyle(.plain)
         .help(title)
@@ -188,13 +184,7 @@ private struct PenPaletteView: View {
     private func swatch(_ color: AnnotationColor) -> some View {
         let isOn = model.color == color
         return Button { run(.color(color)) } label: {
-            Circle()
-                .fill(Color(nsColor: color.nsColor))
-                .overlay(Circle().strokeBorder(Color.primary.opacity(0.25), lineWidth: 1))
-                .padding(isOn ? 3 : 0)
-                .overlay { if isOn { Circle().strokeBorder(Color.accentColor, lineWidth: 2) } }
-                .frame(width: 18, height: 18)
-                .contentShape(Circle())
+            ChromeSwatch(color: Color(nsColor: color.nsColor), isOn: isOn)
         }
         .buttonStyle(.plain)
         .help(color.displayName)

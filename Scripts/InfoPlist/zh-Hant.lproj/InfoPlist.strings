@@ -1,0 +1,4 @@
+/* The reasons macOS shows when it asks for a permission. */
+"NSCameraUsageDescription" = "錄影時，如果你開啟了相機子母畫面，TeachLens 會用相機把你顯示在畫面角落。";
+"NSMicrophoneUsageDescription" = "TeachLens 用麥克風做即時字幕、錄影收音和截圖語音備註，只在你開啟這些功能時使用。";
+"NSSpeechRecognitionUsageDescription" = "TeachLens 把你說的話變成即時字幕，或截圖語音備註的文字，只在你開啟這些功能時使用。";

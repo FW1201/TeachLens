@@ -22,10 +22,35 @@ permissions:
   contents: write
 
 jobs:
+  # A version can also be built and published by hand on the owner's Mac. The
+  # tag that creates must not build it again and replace the files.
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      published: ${{ steps.look.outputs.published }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then TAG="$GITHUB_REF_NAME"; else TAG="v$(tr -d '[:space:]' < VERSION)"; fi
+          if [ "$GITHUB_EVENT_NAME" = "push" ] && gh release view "$TAG" >/dev/null 2>&1; then
+            echo "$TAG is already published."
+            echo "published=true" >> "$GITHUB_OUTPUT"
+          fi
+
   release:
+    needs: check
+    if: needs.check.outputs.published != 'true'
     # Xcode 26 builds the Liquid Glass code path; the app still runs on macOS 14+.
     runs-on: macos-26
     timeout-minutes: 60
+    env:
+      # Off until the Developer ID certificate exists. To turn it on, set the
+      # repository variable TEACHLENS_NOTARIZE to "true" and add the secrets
+      # named in docs/DEVELOPMENT.md.
+      NOTARIZE: ${{ vars.TEACHLENS_NOTARIZE == 'true' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -44,17 +69,42 @@ jobs:
       - name: Self-test
         run: swift run TeachLensSelfTest
 
+      - name: Import the Developer ID certificate
+        if: env.NOTARIZE == 'true'
+        env:
+          CERTIFICATE_BASE64: ${{ secrets.DEVELOPER_ID_CERTIFICATE_BASE64 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.DEVELOPER_ID_CERTIFICATE_PASSWORD }}
+        run: |
+          KEYCHAIN="$RUNNER_TEMP/signing.keychain-db"
+          KEYCHAIN_PASSWORD="$(openssl rand -hex 24)"
+          printf '%s' "$CERTIFICATE_BASE64" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 3600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$KEYCHAIN" -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          rm -f "$RUNNER_TEMP/certificate.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" >/dev/null
+          security list-keychains -d user -s "$KEYCHAIN" login.keychain-db
+
       - name: Build universal app
         env:
+          # "-" is the ad-hoc signature used until then.
+          TEACHLENS_SIGN_IDENTITY: ${{ vars.TEACHLENS_NOTARIZE == 'true' && secrets.DEVELOPER_ID_IDENTITY || '-' }}
           TEACHLENS_VERSION: ${{ steps.version.outputs.version }}
           TEACHLENS_BUNDLE_ID: io.github.fw1201.teachlens
           TEACHLENS_DISPLAY_NAME: TeachLens
         run: zsh Scripts/build-app.sh release
 
       - name: Create DMG
+        env:
+          TEACHLENS_SIGN_IDENTITY: ${{ secrets.DEVELOPER_ID_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
         run: |
           VERSION="${{ steps.version.outputs.version }}"
-          zsh Scripts/make-dmg.sh ".build/TeachLens.app" "TeachLens $VERSION" ".build/TeachLens-$VERSION.dmg"
+          if [ "$NOTARIZE" = "true" ]; then SCRIPT=notarize.sh; else SCRIPT=make-dmg.sh; fi
+          zsh "Scripts/$SCRIPT" ".build/TeachLens.app" "TeachLens $VERSION" ".build/TeachLens-$VERSION.dmg"
           shasum -a 256 ".build/TeachLens-$VERSION.dmg" | tee ".build/TeachLens-$VERSION.dmg.sha256"
 
       - name: Install and launch check
@@ -92,9 +142,7 @@ jobs:
 
             ## 下載與安裝
             1. 下載 `TeachLens-${{ steps.version.outputs.version }}.dmg`，打開後把 TeachLens 拖到「應用程式」。
-            2. 此版本未經 Apple 公證，第一次開啟會被擋下。請先雙擊一次，再到「系統設定 ▸ 隱私權與安全性」按 TeachLens 旁的「強制打開」；或在終端機執行：
-               `xattr -dr com.apple.quarantine /Applications/TeachLens.app`
-               （macOS 15 以後「右鍵 ▸ 打開」已無法略過，macOS 14 仍可用。）
+            2. ${{ vars.TEACHLENS_NOTARIZE == 'true' && '此版本經 Apple 公證，雙擊即可打開。' || '此版本未經 Apple 公證，第一次開啟會被擋下。請先雙擊一次，再到「系統設定 ▸ 隱私權與安全性」按 TeachLens 旁的「強制打開」；或在終端機執行 `xattr -dr com.apple.quarantine /Applications/TeachLens.app`（macOS 15 以後「右鍵 ▸ 打開」已無法略過，macOS 14 仍可用）。' }}
             3. 依提示開啟「螢幕錄製」「輸入監控」「麥克風」「語音辨識」權限。
 
             需要 macOS 14 以上；macOS 26 以上會顯示 Liquid Glass 樣式。

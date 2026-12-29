@@ -100,7 +100,7 @@ private struct QRCodeView: View {
                 .frame(maxWidth: side)
         }
         .padding(24)
-        .chromeSurface(RoundedRectangle(cornerRadius: 28, style: .continuous))
+        .chromeSurface(RoundedRectangle(cornerRadius: TeachLensChrome.panelCorner, style: .continuous))
         .overlay(alignment: .topTrailing) {
             Button(action: close) { Image(systemName: "xmark") }
                 .buttonStyle(ChromeIconButtonStyle())

@@ -127,7 +127,7 @@ private struct ShortcutCardView: View {
                 .font(.caption).foregroundStyle(.secondary)
         }
         .padding(22)
-        .chromeSurface(RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .chromeSurface(RoundedRectangle(cornerRadius: TeachLensChrome.panelCorner, style: .continuous))
         .padding(16)
     }
 
@@ -140,7 +140,7 @@ private struct ShortcutCardView: View {
                     Text(item.keys)
                         .font(.system(size: 13, weight: .semibold, design: .rounded))
                         .padding(.horizontal, 7).padding(.vertical, 2)
-                        .background(RoundedRectangle(cornerRadius: 5).fill(Color.primary.opacity(0.08)))
+                        .background(Capsule().fill(Color.primary.opacity(0.08)))
                 }
                 .frame(width: 230)
             }

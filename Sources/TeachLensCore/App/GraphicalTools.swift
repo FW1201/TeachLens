@@ -573,6 +573,8 @@ private struct GraphicalToolsView: View {
         .padding(3)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
         .environment(\.chromeIconScale, tools.size.scale)
+        // Otherwise VoiceOver gives the launcher the frame of the whole column.
+        .accessibilityElement(children: .contain)
         .contentShape(Rectangle())
         .onHover { tools.pointerInside($0) }
         .onExitCommand { tools.collapse() }
@@ -585,7 +587,7 @@ private struct GraphicalToolsView: View {
         let content = GraphicalToolsLayout.columnHeight(items: tools.columnItems, scale: tools.size.scale)
         return list
             .frame(maxHeight: content)
-            .chromeSurface(RoundedRectangle(cornerRadius: 23 * tools.size.scale, style: .continuous))
+            .chromeSurface(RoundedRectangle(cornerRadius: TeachLensChrome.panelCorner * tools.size.scale, style: .continuous))
     }
 
     /// Top to bottom: More, then the pinned tools reading down toward the

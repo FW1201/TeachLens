@@ -3,15 +3,15 @@
 <plist version="1.0">
 <dict>
     <!-- Under the hardened runtime (required for notarization), camera,
-         microphone, and Speech Recognition access are gated by these
-         entitlements in addition to the usual TCC prompts. Screen Recording is
-         pure TCC and needs no entitlement. The app is intentionally NOT
-         sandboxed. -->
+         and microphone access are gated by these entitlements in addition to
+         the usual TCC prompts. Screen Recording is pure TCC and needs no
+         entitlement; neither does Speech Recognition outside the sandbox. A
+         com.apple.developer.* entitlement would need a provisioning profile,
+         and without one macOS refuses to open the app. The app is
+         intentionally NOT sandboxed. -->
     <key>com.apple.security.device.camera</key>
     <true/>
     <key>com.apple.security.device.audio-input</key>
-    <true/>
-    <key>com.apple.developer.speech-recognition</key>
     <true/>
 </dict>
 </plist>

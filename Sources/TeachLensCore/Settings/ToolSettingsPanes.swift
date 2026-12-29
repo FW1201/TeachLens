@@ -480,6 +480,9 @@ struct GeneralToolPane: View {
                 Link(destination: URL(string: AppInfo.repositoryURL)!) {
                     Label("github.com/FW1201/TeachLens", systemImage: "link")
                 }
+                Link(destination: URL(string: AppInfo.privacyURL)!) {
+                    Label(L10n.t("Privacy", "隱私權說明"), systemImage: "hand.raised")
+                }
             }
         }
     }

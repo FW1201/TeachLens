@@ -33,10 +33,24 @@ if [[ ! "$DISPLAY_VERSION" =~ $VERSION_PATTERN ]]; then
     exit 2
 fi
 # macOS bundle versions must be numeric: 1.3.0-beta.1 is stored as version
-# and build 1.3.0, and the full label goes in TeachLensDisplayVersion, which
-# the app shows in Settings and diagnostics.
+# 1.3.0, and the full label goes in TeachLensDisplayVersion, which the app
+# shows in Settings and diagnostics.
 VERSION="${DISPLAY_VERSION%%-*}"
-BUILD_NUMBER="${TEACHLENS_BUILD_NUMBER:-$VERSION}"
+# The build number grows with every release, pre-releases included:
+# 1.3.0-beta.10 is 10300.210, 1.3.0-rc.1 is 10300.301 and 1.3.0 is 10300.900.
+# (alpha 1xx, beta 2xx, rc 3xx, final 900; up to 99 of each.)
+version_parts=(${(s:.:)VERSION})
+stage=900
+if [[ "$DISPLAY_VERSION" == *-* ]]; then
+    case "${DISPLAY_VERSION#*-}" in
+        alpha.*) stage=100 ;;
+        beta.*)  stage=200 ;;
+        rc.*)    stage=300 ;;
+    esac
+    stage=$(( stage + 10#${DISPLAY_VERSION##*.} ))
+fi
+VERSION_BUILD="$(( 10#${version_parts[1]} * 10000 + 10#${version_parts[2]} * 100 + 10#${version_parts[3]:-0} )).$stage"
+BUILD_NUMBER="${TEACHLENS_BUILD_NUMBER:-$VERSION_BUILD}"
 BUILD_NUMBER_PATTERN='^[0-9]+(\.[0-9]+){0,2}$'
 if [[ ! "$BUILD_NUMBER" =~ $BUILD_NUMBER_PATTERN ]]; then
     echo "error: TEACHLENS_BUILD_NUMBER must contain one to three numeric components (got '$BUILD_NUMBER')." >&2
@@ -157,6 +171,10 @@ if [[ -f "$ICON_SOURCE" ]] && command -v sips >/dev/null && command -v iconutil 
     iconutil -c icns "$ICONSET" -o "$APP_PATH/Contents/Resources/TeachLens.icns"
 fi
 
+# The permission prompts in Chinese; the English texts are in the Info.plist.
+mkdir -p "$APP_PATH/Contents/Resources/en.lproj"
+cp -R "$ROOT_DIR/Scripts/InfoPlist/zh-Hant.lproj" "$APP_PATH/Contents/Resources/"
+
 # The commit shown in Settings ▸ Check & Test, so testers can tell builds apart.
 COMMIT="${TEACHLENS_COMMIT:-$(git -C "$ROOT_DIR" rev-parse --short HEAD 2>/dev/null || echo unknown)}"
 COMMIT="${COMMIT//[^0-9A-Za-z]/}"
@@ -203,6 +221,8 @@ cat > "$APP_PATH/Contents/Info.plist" <<PLIST
     <true/>
     <key>NSCameraUsageDescription</key>
     <string>TeachLens shows your webcam as a picture-in-picture overlay when you enable it for screen recordings.</string>
+    <key>NSHumanReadableCopyright</key>
+    <string>Copyright © 2026 TeachLens contributors. GPL-3.0.</string>
     <key>NSMicrophoneUsageDescription</key>
     <string>TeachLens uses your microphone for live captions, screen recording audio and snip dictation, only while you have them turned on.</string>
     <key>NSSpeechRecognitionUsageDescription</key>
@@ -244,7 +264,7 @@ else
     # designated requirement from the certificate, so the TCC grant stays
     # stable across signed updates. The entitlements grant camera/microphone
     # access under the hardened runtime.
-    codesign --force --options runtime --sign "$SIGN_IDENTITY" \
+    codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" \
         --entitlements "$ENTITLEMENTS" \
         "$APP_PATH" >/dev/null
 fi

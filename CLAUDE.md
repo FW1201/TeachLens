@@ -2,7 +2,7 @@
 
 Read [`AGENTS.md`](AGENTS.md) first: build commands, code map and conventions.
 
-## Status (2026-12-29)
+## Status (2026-12-30)
 
 - `VERSION` is **`1.3.0-beta.10`**: beta.9 plus the owner-approved plan
   `docs/plans/2026-12-29-next-phase-plan.md` (18 fixes, 16 tweaks, additions 01–05, 07, 09:
@@ -13,10 +13,16 @@ Read [`AGENTS.md`](AGENTS.md) first: build commands, code map and conventions.
   245 cases pass (`docs/test-plans/2026-12-29-full-checklist.md`); two rounds of fixes followed, see
   the end of the test report. The fixes were retried. Not tested:
   Keynote/PowerPoint shows, a second display, a camera, real online meetings.
+- 2026-12-30: route confirmed by the owner: Developer ID + notarization on GitHub Releases, no Mac
+  App Store. The certificate does not exist yet; `Scripts/notarize.sh` and the notarization steps in
+  `release.yml` are drafts that stay off. What is left before 1.3.0:
+  `docs/plans/2026-12-30-release-readiness.md`. All windows share one backdrop (`WindowBackdrop`),
+  capsule buttons and `ChromeSwatch`/`ChromeWidthDot`; use them for new UI.
 - beta.9 (never released) contains the repair round (beta.6 to beta.8, never
   released separately) and the owner-approved list A1–A12, B1–B7, C1–C5: safe recordings with
   pause, capture card and history, text and QR recognition, saved texts, whiteboard paste, pen
-  palette, end-of-class save, class countdown controls. Latest release: beta.5.
+  palette, end-of-class save, class countdown controls. Latest release: beta.10, published from the
+  owner's Mac on 2026-12-30.
 - 2026-12-27: beta.9 builds without warnings on a Mac (Xcode 27.3); self-tests pass, also under
   the thread, address and undefined-behavior sanitizers. A repair round followed (recordings kept
   when they stop early, frozen live zoom, settings layout); see the test report.

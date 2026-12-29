@@ -171,6 +171,8 @@ final class VideoClipEditorController: NSObject, NSWindowDelegate, VideoTimeline
 
         let content = NSView()
         win.contentView = content
+        win.useTeachLensChrome()
+        WindowBackdrop.install(in: content)
 
         playerView = AVPlayerView()
         playerView.controlsStyle = .none
@@ -230,11 +232,11 @@ final class VideoClipEditorController: NSObject, NSWindowDelegate, VideoTimeline
         content.addSubview(transport)
 
         let append = NSButton(title: L10n.t("Append…", "接上影片…"), target: self, action: #selector(appendClip))
-        append.bezelStyle = .rounded
+        append.useTeachLensShape()
         append.image = NSImage(systemSymbolName: "plus.rectangle.on.rectangle", accessibilityDescription: nil)
         append.imagePosition = .imageLeading
         deleteButton = NSButton(title: L10n.t("Delete Region", "刪除選取片段"), target: self, action: #selector(commitPendingDelete))
-        deleteButton.bezelStyle = .rounded
+        deleteButton.useTeachLensShape()
         deleteButton.image = NSImage(systemSymbolName: "trash", accessibilityDescription: nil)
         deleteButton.imagePosition = .imageLeading
         deleteButton.contentTintColor = .systemRed
@@ -244,17 +246,18 @@ final class VideoClipEditorController: NSObject, NSWindowDelegate, VideoTimeline
         let transitionLabel = NSTextField(labelWithString: L10n.t("Transition between clips:", "影片之間的轉場："))
         transitionLabel.textColor = .secondaryLabelColor
         transitionPopup = NSPopUpButton()
+        transitionPopup.useTeachLensShape()
         transitionPopup.addItems(withTitles: Transition.allCases.map(\.title))
         transitionPopup.selectItem(at: Transition.allCases.firstIndex(of: selectedTransition) ?? 0)
         transitionPopup.target = self
         transitionPopup.action = #selector(transitionChanged)
         let cancel = NSButton(title: L10n.t("Cancel", "取消"), target: self, action: #selector(cancel))
-        cancel.bezelStyle = .rounded
+        cancel.useTeachLensShape()
         cancel.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: nil)
         cancel.imagePosition = .imageLeading
         let save = NSButton(title: L10n.t("Save…", "儲存…"), target: self, action: #selector(save))
         saveButton = save
-        save.bezelStyle = .rounded
+        save.useTeachLensShape()
         save.image = NSImage(systemSymbolName: "square.and.arrow.down", accessibilityDescription: nil)
         save.imagePosition = .imageLeading
         save.keyEquivalent = "\r"
@@ -267,7 +270,7 @@ final class VideoClipEditorController: NSObject, NSWindowDelegate, VideoTimeline
         content.addSubview(bottom)
 
         NSLayoutConstraint.activate([
-            playerView.topAnchor.constraint(equalTo: content.topAnchor, constant: 16),
+            playerView.topAnchor.constraint(equalTo: content.safeAreaLayoutGuide.topAnchor, constant: 8),
             playerView.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
             playerView.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -16),
             timeline.topAnchor.constraint(equalTo: playerView.bottomAnchor, constant: 12),

@@ -156,10 +156,16 @@ final class DemoTypeController {
         let userDriven = settings.demoTypeUserDriven
 
         await waitForHotKeyRelease()
+        let target = NSWorkspace.shared.frontmostApplication
+        keys?.isAway = { Self.isAway(target: target?.processIdentifier) }
+        let observer = observeAppSwitch(from: target)
+        defer { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
 
         while cursor < text.endIndex, !Task.isCancelled {
+            guard await waitUntilBack(target: target?.processIdentifier) else { break }
             if userDriven {
                 guard await keys?.next() == true else { break }
+                guard await waitUntilBack(target: target?.processIdentifier) else { break }
                 let result = await emitNextToken(startingAt: cursor, userDriven: true)
                 cursor = result.nextIndex
                 if result.ended {
@@ -188,6 +194,45 @@ final class DemoTypeController {
         keys?.stop()
         keys = nil
         task = nil
+    }
+
+    // MARK: Another app in front
+
+    /// Whether the text would land in another app than the one it started in.
+    static func isAway(target: pid_t?, front: pid_t? = NSWorkspace.shared.frontmostApplication?.processIdentifier) -> Bool {
+        guard let target, let front else { return false }
+        return target != front
+    }
+
+    /// How long Auto Typing waits for the teacher to come back.
+    private static let awayPatience: TimeInterval = 120
+
+    /// False when Auto Typing should end instead of going on.
+    private func waitUntilBack(target: pid_t?) async -> Bool {
+        guard Self.isAway(target: target) else { return !Task.isCancelled }
+        let deadline = ProcessInfo.processInfo.systemUptime + Self.awayPatience
+        while Self.isAway(target: target) {
+            if Task.isCancelled || ProcessInfo.processInfo.systemUptime > deadline { return false }
+            try? await Task.sleep(nanoseconds: 150_000_000)
+        }
+        // Let the app take the keyboard back first.
+        try? await Task.sleep(nanoseconds: 400_000_000)
+        return !Task.isCancelled
+    }
+
+    private func observeAppSwitch(from target: NSRunningApplication?) -> NSObjectProtocol {
+        let pid = target?.processIdentifier
+        let name = target?.localizedName ?? L10n.t("the first app", "原本的 App")
+        return NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+        ) { _ in
+            MainActor.assumeIsolated {
+                guard Self.isAway(target: pid) else { return }
+                GlassToast.shared.show(
+                    symbol: "pause.circle", title: L10n.t("Auto Typing paused", "自動打字已暫停"),
+                    message: L10n.t("It goes on when you return to \(name). Esc ends it.", "回到「\(name)」就會繼續；按 Esc 結束。"))
+            }
+        }
     }
 
     private func emitNextToken(startingAt cursor: String.Index, userDriven: Bool) async -> (nextIndex: String.Index, ended: Bool) {
@@ -596,6 +641,8 @@ private final class DemoTypeKeys {
     private var pending = 0
     private var waiter: CheckedContinuation<Bool, Never>?
     private var finished = false
+    /// Another app is in front: the teacher's keys belong to it.
+    var isAway: () -> Bool = { false }
     private(set) var timedOut = false
 
     init(everyKey: Bool, onEscape: @escaping () -> Void) {
@@ -677,7 +724,7 @@ private final class DemoTypeKeys {
                 onEscape()
                 return true
             }
-            guard everyKey, !finished else { return false }
+            guard everyKey, !finished, !isAway() else { return false }
             swallowed.insert(keyCode)
             if let waiter {
                 self.waiter = nil
