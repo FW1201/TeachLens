@@ -171,7 +171,7 @@ final class GraphicalTools: ObservableObject {
     @Published var classMinutes: Int?
     @Published private(set) var countdown: Countdown = .off
 
-    enum Countdown { case off, running, paused }
+    enum Countdown { case off, running, paused, finished }
 
     /// Which toggle tools are currently on. Follows `TeachingState.didChange`,
     /// so the status dots also change when a shortcut is used elsewhere.
@@ -540,7 +540,7 @@ final class GraphicalTools: ObservableObject {
         let modeID = teaching.courseModes.currentModeID
         if modeID != currentCourseModeID { currentCourseModeID = modeID }
         let clock = ClassCountdown.shared
-        let state: Countdown = !clock.isRunning ? .off : clock.isPaused ? .paused : .running
+        let state: Countdown = !clock.isRunning ? .off : clock.isFinished ? .finished : clock.isPaused ? .paused : .running
         if state != countdown { countdown = state }
     }
 
@@ -680,7 +680,7 @@ private struct GraphicalToolsView: View {
             countdownItem(L10n.t("One More Minute", "加 1 分鐘"), "goforward.60") { $0.addMinute() }
             if tools.countdown == .paused {
                 countdownItem(L10n.t("Resume Countdown", "繼續倒數"), "play.fill") { $0.togglePause() }
-            } else {
+            } else if tools.countdown == .running {
                 countdownItem(L10n.t("Pause Countdown", "暫停倒數"), "pause.fill") { $0.togglePause() }
             }
             countdownItem(L10n.t("Stop Countdown", "停止倒數"), "xmark") { $0.stop() }
@@ -894,7 +894,7 @@ private struct GraphicalToolsView: View {
             .compactMap { $0 }.joined(separator: L10n.t("; ", "；")))
         #if compiler(>=6.2)
         if #available(macOS 26.0, *) {
-            control.buttonStyle(.glass).buttonBorderShape(.circle)
+            control.buttonStyle(.glass).buttonBorderShape(.circle).glassBase(Circle())
         } else {
             control.buttonStyle(.plain).chromeSurface(Circle())
         }

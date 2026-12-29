@@ -57,7 +57,6 @@ final class DemoTypeController {
     private var text = ""
     private var sourceKey = ""
     private var sourceModifiedDate: Date?
-    private var segmentStarts: [String.Index] = []
     /// Where each snippet after the first one starts.
     private var segmentBreaks: [String.Index] = []
     private var index: String.Index?
@@ -103,10 +102,7 @@ final class DemoTypeController {
             return
         }
         if let current = index {
-            if !segmentStarts.isEmpty, current <= segmentStarts.last! {
-                segmentStarts.removeLast()
-            }
-            index = segmentStarts.last ?? text.startIndex
+            index = Self.previousStart(before: current, breaks: segmentBreaks) ?? text.startIndex
         } else {
             index = text.startIndex
         }
@@ -116,6 +112,12 @@ final class DemoTypeController {
     }
 
     // MARK: Snippets
+
+    /// The snippet "back" goes to: the one being typed, or, between two, the one
+    /// just typed. Nil is the first.
+    static func previousStart<Position: Comparable>(before current: Position, breaks: [Position]) -> Position? {
+        breaks.last { $0 < current }
+    }
 
     /// "第 2 段，共 5 段", or nil for a script without [end].
     private func segmentText(at index: String.Index) -> String? {
@@ -152,7 +154,6 @@ final class DemoTypeController {
 
     private func run(from start: String.Index, settings: AppSettings) async {
         var cursor = start
-        var stoppedAtEndControl = false
         let userDriven = settings.demoTypeUserDriven
 
         await waitForHotKeyRelease()
@@ -168,28 +169,20 @@ final class DemoTypeController {
                 guard await waitUntilBack(target: target?.processIdentifier) else { break }
                 let result = await emitNextToken(startingAt: cursor, userDriven: true)
                 cursor = result.nextIndex
-                if result.ended {
-                    stoppedAtEndControl = true
-                    break
-                }
+                if result.ended { break }
             } else {
                 let result = await emitNextToken(startingAt: cursor, userDriven: false)
                 cursor = result.nextIndex
-                if result.ended {
-                    stoppedAtEndControl = true
-                    break
-                }
+                if result.ended { break }
                 try? await Task.sleep(nanoseconds: randomTypingDelayNanoseconds(for: settings.demoTypeSpeed))
             }
         }
 
-        if cursor >= text.endIndex && !stoppedAtEndControl {
-            cursor = text.startIndex
-        }
+        // At the very end, the next start begins the script again.
         index = cursor
-        if keys?.timedOut == true {
+        if let reason = keys?.timedOut {
             GlassToast.shared.show(symbol: "keyboard", title: L10n.t("Auto Typing ended", "自動打字已結束"),
-                                   message: L10n.t("No key was pressed for a while.", "有一段時間沒有按鍵。"))
+                                   message: Self.message(for: reason), duration: 6)
         }
         keys?.stop()
         keys = nil
@@ -204,15 +197,27 @@ final class DemoTypeController {
         return target != front
     }
 
-    /// How long Auto Typing waits for the teacher to come back.
-    private static let awayPatience: TimeInterval = 120
+    private static func message(for reason: DemoTypePatience.End) -> String {
+        switch reason {
+        case .noKey:
+            return L10n.t("No key was pressed for 2 minutes. The shortcut goes on from there.",
+                          "2 分鐘沒有按鍵。再按一次快捷鍵，會從停下的地方繼續。")
+        case .away:
+            return L10n.t("Another app was in front for 2 minutes. The shortcut goes on from there.",
+                          "離開超過 2 分鐘。再按一次快捷鍵，會從停下的地方繼續。")
+        }
+    }
 
     /// False when Auto Typing should end instead of going on.
     private func waitUntilBack(target: pid_t?) async -> Bool {
         guard Self.isAway(target: target) else { return !Task.isCancelled }
-        let deadline = ProcessInfo.processInfo.systemUptime + Self.awayPatience
+        var patience = DemoTypePatience(now: ProcessInfo.processInfo.systemUptime)
         while Self.isAway(target: target) {
-            if Task.isCancelled || ProcessInfo.processInfo.systemUptime > deadline { return false }
+            if Task.isCancelled { return false }
+            if let end = patience.check(now: ProcessInfo.processInfo.systemUptime, isAway: true) {
+                keys?.timedOut = end
+                return false
+            }
             try? await Task.sleep(nanoseconds: 150_000_000)
         }
         // Let the app take the keyboard back first.
@@ -257,7 +262,6 @@ final class DemoTypeController {
             // Let the app take the text before anything else is typed.
             try? await Task.sleep(nanoseconds: 120_000_000)
         case .end:
-            segmentStarts.append(token.nextIndex)
             return (token.nextIndex, true)
         }
         return (token.nextIndex, false)
@@ -323,7 +327,6 @@ final class DemoTypeController {
         sourceModifiedDate = modified
         text = cleaned
         index = text.startIndex
-        segmentStarts = []
         segmentBreaks = findSegmentBreaks()
     }
 
@@ -621,7 +624,30 @@ final class DemoTypeController {
 
     private func present(_ error: Error) {
         let alert = NSAlert(error: error)
+        FocusReturn.takeFocus()
+        defer { FocusReturn.giveBack() }
         alert.runModal()
+    }
+}
+
+/// How long Auto Typing waits, for a key or for the teacher to come back from
+/// another app. Time in the other app doesn't count as time without a key.
+struct DemoTypePatience {
+    enum End: Equatable { case noKey, away }
+
+    static let limit: TimeInterval = 120
+    private var since: TimeInterval
+    private var wasAway = false
+
+    init(now: TimeInterval) { since = now }
+
+    mutating func check(now: TimeInterval, isAway: Bool) -> End? {
+        if isAway != wasAway {
+            wasAway = isAway
+            since = now
+        }
+        guard now - since >= Self.limit else { return nil }
+        return isAway ? .away : .noKey
     }
 }
 
@@ -630,8 +656,6 @@ final class DemoTypeController {
 /// character and never reaches the app; ⌘, ⌃ and ⌥ shortcuts still do.
 @MainActor
 private final class DemoTypeKeys {
-    private static let patience: TimeInterval = 120
-
     private let everyKey: Bool
     private let onEscape: () -> Void
     private var tap: CFMachPort?
@@ -643,7 +667,8 @@ private final class DemoTypeKeys {
     private var finished = false
     /// Another app is in front: the teacher's keys belong to it.
     var isAway: () -> Bool = { false }
-    private(set) var timedOut = false
+    /// Why Auto Typing ended by itself.
+    var timedOut: DemoTypePatience.End?
 
     init(everyKey: Bool, onEscape: @escaping () -> Void) {
         self.everyKey = everyKey
@@ -696,10 +721,14 @@ private final class DemoTypeKeys {
             return true
         }
         let patience = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(Self.patience * 1_000_000_000))
-            guard !Task.isCancelled, let self else { return }
-            self.timedOut = true
-            self.finish()
+            var patience = DemoTypePatience(now: ProcessInfo.processInfo.systemUptime)
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                guard !Task.isCancelled, let self else { return }
+                guard let end = patience.check(now: ProcessInfo.processInfo.systemUptime, isAway: self.isAway()) else { continue }
+                self.timedOut = end
+                return self.finish()
+            }
         }
         defer { patience.cancel() }
         return await withCheckedContinuation { waiter = $0 }

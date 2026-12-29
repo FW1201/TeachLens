@@ -16,6 +16,18 @@ final class OnboardingController: NSObject, NSWindowDelegate {
     private var isFirstLaunch = false
     var onFinish: (() -> Void)?
 
+    /// The step the first guide was left at, by quitting or by reopening
+    /// TeachLens for a permission. Nil once it is finished or closed.
+    nonisolated private static let unfinishedKey = "onboardingUnfinishedStep"
+
+    nonisolated static func unfinishedStep(in defaults: UserDefaults = .standard) -> Int? {
+        defaults.object(forKey: unfinishedKey) as? Int
+    }
+
+    nonisolated static func setUnfinishedStep(_ step: Int?, in defaults: UserDefaults = .standard) {
+        if let step { defaults.set(step, forKey: unfinishedKey) } else { defaults.removeObject(forKey: unfinishedKey) }
+    }
+
     init(teaching: TeachingControllers) {
         self.teaching = teaching
         super.init()
@@ -23,11 +35,15 @@ final class OnboardingController: NSObject, NSWindowDelegate {
 
     func show(firstLaunch: Bool = false) {
         isFirstLaunch = firstLaunch
+        let step = firstLaunch ? Self.unfinishedStep() ?? 0 : 0
+        if firstLaunch { Self.setUnfinishedStep(step) }
         if window == nil {
             let view = OnboardingView(teaching: teaching, testCenter: teaching.testCenter,
-                                      keystrokes: teaching.keystrokes.observableModel) { [weak self] in
-                self?.finish()
-            }
+                                      keystrokes: teaching.keystrokes.observableModel, step: step,
+                                      onStep: { [weak self] in
+                                          if self?.isFirstLaunch == true { Self.setUnfinishedStep($0) }
+                                      },
+                                      finish: { [weak self] in self?.finish() })
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 470),
                                   styleMask: [.titled, .closable],
                                   backing: .buffered, defer: false)
@@ -46,6 +62,7 @@ final class OnboardingController: NSObject, NSWindowDelegate {
 
     private func finish() {
         isFirstLaunch = false
+        Self.setUnfinishedStep(nil)
         window?.close()
         onFinish?()
     }
@@ -56,6 +73,7 @@ final class OnboardingController: NSObject, NSWindowDelegate {
         window = nil
         guard isFirstLaunch else { return }
         isFirstLaunch = false
+        Self.setUnfinishedStep(nil)
         onFinish?()
         GlassToast.shared.show(
             symbol: "sparkles", title: L10n.t("The toolbar is at the bottom right", "工具列在畫面右下角"),
@@ -68,9 +86,10 @@ private struct OnboardingView: View {
     let teaching: TeachingControllers
     @ObservedObject var testCenter: TestCenter
     @ObservedObject var keystrokes: KeystrokeOverlayModel
+    @State var step: Int
+    let onStep: (Int) -> Void
     let finish: () -> Void
 
-    @State private var step = 0
     @State private var platform: KeystrokePlatform = .mac
     @State private var sawPill = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -97,7 +116,10 @@ private struct OnboardingView: View {
         .frame(width: 560, height: 470)
         .teachLensButtons()
         .windowBackdrop()
-        .onAppear { platform = teaching.keystrokes.settings.primaryPlatform }
+        .onAppear {
+            platform = teaching.keystrokes.settings.primaryPlatform
+            testCenter.refreshPermissions()
+        }
         // Back from System Settings.
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             testCenter.refreshPermissions()
@@ -123,10 +145,10 @@ private struct OnboardingView: View {
                         .frame(width: index == step ? 22 : 8, height: 8)
                 }
             }
-            .animation(.easeOut(duration: 0.2), value: step)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: step)
             .accessibilityLabel(L10n.t("Step \(step + 1) of \(steps)", "第 \(step + 1) 步，共 \(steps) 步"))
         }
-        .padding(.top, 34)
+        .padding(.top, 6) // below the title bar
         .padding(.bottom, 18)
     }
 
@@ -157,6 +179,7 @@ private struct OnboardingView: View {
         withAnimation(reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.35, dampingFraction: 0.9)) {
             step = newStep
         }
+        onStep(newStep)
     }
 
     private func savePlatform() {
@@ -186,7 +209,7 @@ private struct OnboardingView: View {
     private func platformCard(_ value: KeystrokePlatform, symbol: String, example: String) -> some View {
         let selected = platform == value
         return Button {
-            withAnimation(.easeOut(duration: 0.15)) { platform = value }
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.15)) { platform = value }
         } label: {
             VStack(spacing: 10) {
                 Image(systemName: symbol).font(.system(size: 34, weight: .light))

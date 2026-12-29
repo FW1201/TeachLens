@@ -589,8 +589,9 @@ final class SpotlightController: NSObject, NSMenuItemValidation {
         CATransaction.commit()
 
         let scale = CABasicAnimation(keyPath: "transform.scale")
-        scale.fromValue = 3.0
-        scale.toValue = 0.6
+        // With Reduce Motion the ring only fades.
+        scale.fromValue = TeachLensChrome.reduceMotion ? 1.0 : 3.0
+        scale.toValue = TeachLensChrome.reduceMotion ? 1.0 : 0.6
         let fade = CAKeyframeAnimation(keyPath: "opacity")
         fade.values = [0, 1, 1, 0]
         fade.keyTimes = [0, 0.15, 0.7, 1]

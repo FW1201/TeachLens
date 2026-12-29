@@ -585,6 +585,8 @@ final class ModeCoordinator {
 
     private func presentError(_ error: Error) {
         let alert = NSAlert(error: error)
+        FocusReturn.takeFocus()
+        defer { FocusReturn.giveBack() }
         alert.runModal()
     }
 }

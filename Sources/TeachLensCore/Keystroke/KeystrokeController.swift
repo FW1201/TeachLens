@@ -207,10 +207,9 @@ final class KeystrokeController: NSObject, NSMenuItemValidation {
         if let icon = TeachLensAppIcon.standardIcon() {
             alert.icon = icon
         }
-        NSApp.activate(ignoringOtherApps: true)
-        if alert.runModal() == .alertFirstButtonReturn {
-            InputMonitoringPermission.openSettings()
-        }
+        FocusReturn.takeFocus()
+        guard alert.runModal() == .alertFirstButtonReturn else { return FocusReturn.giveBack() }
+        InputMonitoringPermission.openSettings()
     }
 
     // MARK: Test center

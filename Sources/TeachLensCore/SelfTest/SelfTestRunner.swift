@@ -608,6 +608,13 @@ public enum SelfTestRunner {
         let reloaded = UserDefaultsSettingsStore(defaults: defaults)
         try expect(reloaded.hasCompletedFirstLaunch, "Expected first-launch completion to persist across store instances")
 
+        // A guide left halfway goes on at its step until it is finished.
+        try expect(OnboardingController.unfinishedStep(in: defaults) == nil, "A finished or never opened guide shouldn't come back")
+        OnboardingController.setUnfinishedStep(1, in: defaults)
+        try expect(OnboardingController.unfinishedStep(in: defaults) == 1, "The guide should go on at the permissions")
+        OnboardingController.setUnfinishedStep(nil, in: defaults)
+        try expect(OnboardingController.unfinishedStep(in: defaults) == nil, "A finished guide shouldn't come back")
+
         defaults.removePersistentDomain(forName: suiteName)
 
         // Migration: a user upgrading from a build without the flag but with prior
@@ -689,6 +696,19 @@ public enum SelfTestRunner {
         let three = DemoTypeController.segmentTextsForTesting("one[end]two [x] [paste]a[end]b[/paste][END]three[end]\n")
         try expect(three == ["Snippet 1 of 3", "Snippet 2 of 3", "Snippet 3 of 3"], "Unexpected snippets: \(three)")
         try expect(DemoTypeController.segmentTextsForTesting("no marker") == [nil], "A plain script has no snippets to count")
+
+        // Starts at 0, 10 and 20 of a script that ends at 30.
+        let back = [30, 25, 20, 15, 10, 5, 0].map { DemoTypeController.previousStart(before: $0, breaks: [10, 20]) }
+        try expect(back == [20, 20, 10, 10, nil, nil, nil], "Back should go to the start of the snippet just typed: \(back)")
+
+        var patience = DemoTypePatience(now: 0)
+        try expect(patience.check(now: 119, isAway: false) == nil && patience.check(now: 120, isAway: false) == .noKey,
+                   "Auto Typing should end after two minutes without a key")
+        patience = DemoTypePatience(now: 0)
+        try expect(patience.check(now: 100, isAway: true) == nil && patience.check(now: 219, isAway: true) == nil
+            && patience.check(now: 220, isAway: true) == .away, "The two minutes in another app count from the switch")
+        try expect(patience.check(now: 230, isAway: false) == nil && patience.check(now: 349, isAway: false) == nil,
+                   "Coming back should start the wait for a key again")
     }
 
     private static func testDemoTypeScriptDecoding() throws {
@@ -704,21 +724,11 @@ public enum SelfTestRunner {
         }
         let fileURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("TeachLensSelfTest-\(UUID().uuidString).txt")
-        let pasteboard = NSPasteboard.general
-        let savedPasteboardItems: [NSPasteboardItem] = pasteboard.pasteboardItems?.map { item in
-            let copy = NSPasteboardItem()
-            for type in item.types {
-                if let data = item.data(forType: type) {
-                    copy.setData(data, forType: type)
-                }
-            }
-            return copy
-        } ?? []
+        // Only looks at the clipboard: it belongs to whoever runs the tests.
+        let changeCount = NSPasteboard.general.changeCount
         defer {
             defaults.removePersistentDomain(forName: suiteName)
             try? FileManager.default.removeItem(at: fileURL)
-            pasteboard.clearContents()
-            pasteboard.writeObjects(savedPasteboardItems.map { $0 as NSPasteboardWriting })
         }
 
         let fileScript = "configured file[end]"
@@ -728,14 +738,9 @@ public enum SelfTestRunner {
         settings.demoTypeFile = fileURL.path
         store.save(settings)
 
-        pasteboard.clearContents()
-        try expect(
-            pasteboard.setString("[start]clipboard content[end]", forType: .string),
-            "Expected DemoType source test to stage general pasteboard content"
-        )
-
         let loaded = try DemoTypeController.configuredTextForTesting(settingsStore: store)
-        try expect(loaded == fileScript, "Expected DemoType to load only the configured file and ignore general pasteboard content")
+        try expect(loaded == fileScript, "Expected DemoType to load only the configured file")
+        try expect(NSPasteboard.general.changeCount == changeCount, "Loading a script should leave the clipboard alone")
     }
 
     private static func testDemoTypePauseBounds() throws {

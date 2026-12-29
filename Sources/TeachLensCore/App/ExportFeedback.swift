@@ -16,6 +16,8 @@ enum ExportFeedback {
         let alert = NSAlert()
         alert.messageText = L10n.t("Couldn’t save the file", "無法儲存檔案")
         alert.informativeText = error.localizedDescription
+        FocusReturn.takeFocus()
+        defer { FocusReturn.giveBack() }
         alert.runModal()
     }
 }
