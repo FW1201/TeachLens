@@ -9,6 +9,8 @@ final class ClassRecord {
     private let whiteboard: WhiteboardController
     private let transcriptMark: CaptionController.Mark
     private let pagesAtStart: [WhiteboardPage]
+    /// What the class left, kept as it was when the class ended.
+    private var kept: (transcript: CaptionController.Excerpt, pages: [WhiteboardPage])?
 
     init(captions: CaptionController, whiteboard: WhiteboardController) {
         self.captions = captions
@@ -17,19 +19,23 @@ final class ClassRecord {
         pagesAtStart = whiteboard.document.pages
     }
 
-    private var transcript: String? {
-        let segments = captions.transcript(since: transcriptMark)
-        return segments.isEmpty ? nil : CaptionFormatter.plainText(segments)
+    private var transcript: CaptionController.Excerpt {
+        kept?.transcript ?? captions.transcript(since: transcriptMark)
     }
 
     /// The pages written on in this class; the whiteboard also keeps older ones.
     private var pages: [WhiteboardPage] {
-        whiteboard.document.pages.filter { !$0.isEmpty && !pagesAtStart.contains($0) }
+        kept?.pages ?? whiteboard.document.pages.filter { !$0.isEmpty && !pagesAtStart.contains($0) }
+    }
+
+    /// The class is over: what comes later doesn't belong to it.
+    func finish() {
+        if kept == nil { kept = (transcript, pages) }
     }
 
     /// The question to ask; nil when the class left nothing.
     var summary: String? {
-        switch (transcript != nil, !pages.isEmpty) {
+        switch (!transcript.segments.isEmpty, !pages.isEmpty) {
         case (true, true): return L10n.t("Save the transcript and the whiteboard?", "要儲存逐字稿和白板嗎？")
         case (true, false): return L10n.t("Save the transcript?", "要儲存逐字稿嗎？")
         case (false, true): return L10n.t("Save the whiteboard?", "要儲存白板嗎？")
@@ -37,7 +43,9 @@ final class ClassRecord {
         }
     }
 
-    func save() {
+    /// False when nothing was saved.
+    @discardableResult
+    func save() -> Bool {
         let stamp = DateFormatter()
         stamp.locale = Locale(identifier: "en_US_POSIX")
         stamp.dateFormat = "yyyy-MM-dd HHmm"
@@ -47,16 +55,19 @@ final class ClassRecord {
         panel.nameFieldLabel = L10n.t("Folder name:", "資料夾名稱：")
         panel.nameFieldStringValue = L10n.t("Class", "課堂紀錄") + " " + stamp.string(from: startedAt)
         NSApp.activate(ignoringOtherApps: true)
-        guard panel.runModal() == .OK, let folder = panel.url else { return }
+        guard panel.runModal() == .OK, let folder = panel.url else { return false }
+        let transcript = self.transcript, pages = self.pages
         do {
             // The dialog has already asked before replacing something.
             if FileManager.default.fileExists(atPath: folder.path) {
                 try FileManager.default.trashItem(at: folder, resultingItemURL: nil)
             }
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            if let transcript {
-                try transcript.write(to: folder.appendingPathComponent(L10n.t("Transcript", "逐字稿") + ".txt"),
-                                     atomically: true, encoding: .utf8)
+            if !transcript.segments.isEmpty {
+                try CaptionFormatter.plainText(transcript.segments)
+                    .write(to: folder.appendingPathComponent(L10n.t("Transcript", "逐字稿") + ".txt"),
+                           atomically: true, encoding: .utf8)
+                captions.markSaved(transcript)
             }
             if !pages.isEmpty {
                 var document = WhiteboardDocument()
@@ -70,8 +81,10 @@ final class ClassRecord {
                 action: GlassToast.Action(title: L10n.t("Show", "顯示")) {
                     NSWorkspace.shared.activateFileViewerSelecting([folder])
                 })
+            return true
         } catch {
             ExportFeedback.failed(error)
+            return false
         }
     }
 }

@@ -112,7 +112,7 @@ struct CheckAndTestPane: View {
                     ForEach(CourseMode.builtIns) { mode in
                         Button(mode.name) {
                             controllers.courseModes.saveRestorePoint()
-                            controllers.courseModes.apply(mode)
+                            controllers.courseModes.choose(mode)
                             results["modes"] = "✓ " + mode.name
                         }
                     }

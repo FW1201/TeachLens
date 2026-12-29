@@ -23,7 +23,10 @@ final class ClassSession: ObservableObject {
             }
         }
     }
-    private var record: ClassRecord?
+    /// Collects what the class leaves, while it runs.
+    private(set) var record: ClassRecord?
+    /// The record of the last class, until the next one starts.
+    private(set) var lastRecord: ClassRecord? { didSet { onRecordChange?() } }
 
     private struct Before: Codable {
         var mode: CourseMode
@@ -34,6 +37,8 @@ final class ClassSession: ObservableObject {
 
     /// Called whenever `inClass` changes (menu title, menu-bar icon).
     var onChange: ((Bool) -> Void)?
+    /// Called when the record of the last class appears or goes.
+    var onRecordChange: (() -> Void)?
     /// Opens Settings ▸ Check & Test.
     var openCheck: (() -> Void)?
     /// Whether a screen recording is running, for the reminder at the end.
@@ -42,8 +47,20 @@ final class ClassSession: ObservableObject {
     /// Starts collecting what the class leaves behind.
     var makeRecord: (() -> ClassRecord)?
 
-    /// Permissions without which a class visibly fails.
-    static let requiredPermissions: Set<String> = ["screen", "input"]
+    /// Permissions without which a class in this mode visibly fails.
+    static func requiredPermissions(for mode: CourseMode) -> Set<String> {
+        var needed: Set<String> = ["screen"]
+        if mode.keystrokes { needed.insert("input") }
+        if mode.captions { needed.formUnion(["mic", "speech"]) }
+        return needed
+    }
+
+    /// What to warn about at the start. macOS is asking for the microphone
+    /// itself when it was never asked before.
+    static func missingPermissions(for mode: CourseMode, in permissions: [PermissionCheck]) -> [PermissionCheck] {
+        let needed = requiredPermissions(for: mode)
+        return permissions.filter { needed.contains($0.id) && $0.state == .missing }
+    }
 
     init(courseModes: CourseModeController, testCenter: TestCenter) {
         self.courseModes = courseModes
@@ -64,22 +81,23 @@ final class ClassSession: ObservableObject {
     func start() {
         guard !inClass else { return }
         before = Before(mode: courseModes.snapshot(name: "before-class"), modeID: courseModes.currentModeID)
+        lastRecord = nil
         record = makeRecord?()
 
         var mode = startingMode
         mode.startBreakTimer = false
         mode.showToolbar = true
-        courseModes.apply(mode, showToast: false)
+        courseModes.choose(mode, showToast: false)
         inClass = true
         onChange?(true)
 
         testCenter.refreshPermissions()
-        let missing = testCenter.permissions.filter {
-            Self.requiredPermissions.contains($0.id) && $0.state != .granted
-        }
+        let missing = Self.missingPermissions(for: mode, in: testCenter.permissions)
         if missing.isEmpty {
+            let hidden = courseModes.overlaysHidden?() == true
             GlassToast.shared.show(symbol: "play.circle.fill", title: L10n.t("Class started", "開始上課"),
-                                   message: mode.name, tint: .green)
+                                   message: hidden ? mode.name + L10n.t(" · overlays are still hidden", "，畫面提示仍在隱藏中") : mode.name,
+                                   tint: .green)
         } else {
             let names = missing.map(\.title).joined(separator: L10n.t(", ", "、"))
             GlassToast.shared.show(
@@ -93,16 +111,8 @@ final class ClassSession: ObservableObject {
 
     func end() {
         guard inClass else { return }
-        if let before {
-            courseModes.apply(before.mode, showToast: false)
-            courseModes.markCurrent(before.modeID)
-        }
-        before = nil
-        inClass = false
-        onChange?(false)
-
-        let record = self.record
-        self.record = nil
+        restoreSetup()
+        let record = lastRecord
         let question = record?.summary
         if isRecording?() == true {
             GlassToast.shared.show(symbol: "record.circle", title: L10n.t("Class ended", "已下課"),
@@ -120,6 +130,24 @@ final class ClassSession: ObservableObject {
             GlassToast.shared.show(symbol: "stop.circle.fill", title: L10n.t("Class ended", "已下課"),
                                    message: L10n.t("Your setup before class is back.", "已還原上課前的設定。"))
         }
+    }
+
+    /// Ends the class without a word, because TeachLens quits.
+    func endQuietly() {
+        if inClass { restoreSetup() }
+    }
+
+    private func restoreSetup() {
+        if let before {
+            courseModes.apply(before.mode, showToast: false)
+            courseModes.markCurrent(before.modeID)
+        }
+        before = nil
+        inClass = false
+        onChange?(false)
+        record?.finish()
+        lastRecord = record?.summary == nil ? nil : record
+        record = nil
     }
 
     private static func offer(_ record: ClassRecord, _ question: String) {

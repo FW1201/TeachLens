@@ -105,7 +105,7 @@ struct CourseModeSettingsPane: View {
                             Text(L10n.t("In use", "使用中")).font(.caption).foregroundStyle(.green)
                         }
                         Button {
-                            controller.apply(mode)
+                            controller.choose(mode)
                             refresh += 1
                         } label: {
                             Label(L10n.t("Apply", "套用"), systemImage: "checkmark.circle")

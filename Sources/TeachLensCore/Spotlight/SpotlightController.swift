@@ -183,7 +183,11 @@ final class SpotlightController: NSObject, NSMenuItemValidation {
         guard value != suspended else { return }
         suspended = value
         refreshRunningState()
+        if spotlightOn { TeachingState.changed() }
     }
+
+    /// On and not hidden by "Hide overlays".
+    var isShowing: Bool { spotlightOn && !suspended }
 
     var onHotkeyChange: (() -> Void)?
 
@@ -207,7 +211,13 @@ final class SpotlightController: NSObject, NSMenuItemValidation {
     }
 
     @objc func toggleSpotlight() {
-        setSpotlight(!spotlightOn)
+        if suspended {
+            // Hidden with everything else: show it again, on.
+            setSuspended(false)
+            setSpotlight(true)
+        } else {
+            setSpotlight(!spotlightOn)
+        }
     }
 
     func setSpotlight(_ on: Bool) {
@@ -253,13 +263,18 @@ final class SpotlightController: NSObject, NSMenuItemValidation {
         let escape: UInt16 = 53
         if let global = NSEvent.addGlobalMonitorForEvents(matching: .keyDown, handler: { [weak self] event in
             guard event.keyCode == escape, event.modifierFlags.intersection(.deviceIndependentFlagsMask).isEmpty else { return }
-            Task { @MainActor in self?.setSpotlight(false) }
+            Task { @MainActor in self?.escapePressed() }
         }) { escapeMonitors.append(global) }
         if let local = NSEvent.addLocalMonitorForEvents(matching: .keyDown, handler: { [weak self] event in
             guard event.keyCode == escape, event.modifierFlags.intersection(.deviceIndependentFlagsMask).isEmpty else { return event }
-            Task { @MainActor in self?.setSpotlight(false) }
+            Task { @MainActor in self?.escapePressed() }
             return event
         }) { escapeMonitors.append(local) }
+    }
+
+    private func escapePressed() {
+        // While hidden there is nothing to leave.
+        if !suspended { setSpotlight(false) }
     }
 
     private func removeEscapeMonitor() {
@@ -625,7 +640,7 @@ final class SpotlightController: NSObject, NSMenuItemValidation {
         let raw = menuItem.representedObject as? String
         switch menuItem.action {
         case #selector(toggleSpotlight):
-            menuItem.state = spotlightOn ? .on : .off
+            menuItem.state = isShowing ? .on : .off
         case #selector(toggleHighlight):
             menuItem.state = settings.highlightEnabled ? .on : .off
         case #selector(toggleShake):

@@ -25,6 +25,124 @@ enum TeachingSelfTests {
         try testWhiteboardUndoSkipsNoOps()
         try testWhiteboardShapesAndPages()
         try testSettingsGroups()
+        try testCaptionsOfPausedRecording()
+        try testUnsavedTranscript()
+        try testClassPermissions()
+        try testQuitQuestion()
+        try testChoosingCourseModes()
+        try testRoomForKeystrokeCaption()
+    }
+
+    /// The video leaves out the pauses; its captions have to as well.
+    private static func testCaptionsOfPausedRecording() throws {
+        let said = [CaptionSegment(start: 12, end: 18, text: "before"), CaptionSegment(start: 25, end: 40, text: "pause"),
+                    CaptionSegment(start: 48, end: 53, text: "across"), CaptionSegment(start: 55, end: 60, text: "after"),
+                    CaptionSegment(start: 90, end: 95, text: "too late")]
+        let cut = CaptionFormatter.slice(said, from: 10, to: 80, without: [20...50])
+        try expect(cut == [CaptionSegment(start: 2, end: 8, text: "before"), CaptionSegment(start: 10, end: 13, text: "across"),
+                           CaptionSegment(start: 15, end: 20, text: "after")], "Captions should skip the pauses: \(cut)")
+        try expect(CaptionFormatter.slice(said, from: 10, to: 80, without: []) == CaptionFormatter.slice(said, from: 10, to: 80),
+                   "Without pauses nothing changes")
+        let two = CaptionFormatter.slice(said, from: 0, without: [0...10, 20...50])
+        try expect(two.first?.start == 2 && two.last?.start == 50, "Several pauses add up: \(two)")
+
+        var span = CaptionController.RecordedSpan(start: 5)
+        span.setPaused(true, at: 10)
+        span.setPaused(true, at: 11)
+        span.setPaused(false, at: 15)
+        span.setPaused(true, at: 20)
+        span.finish(at: 30)
+        try expect(span.pauses == [10...15, 20...30] && span.end == 30, "A recording may end during a pause: \(span)")
+    }
+
+    private static func testUnsavedTranscript() throws {
+        let suite = "TeachLensSelfTest.captions.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suite) else { throw SelfTestError.failure("defaults") }
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let captions = CaptionController(store: CaptionSettingsStore(defaults: defaults))
+        try expect(captions.unsavedSentences() == 0, "An empty transcript needs no saving")
+        captions.add(CaptionSegment(start: 1, end: 2, text: "one"))
+        let mark = captions.mark()
+        captions.add(CaptionSegment(start: 1e9, end: 1e9 + 1, text: "two"))
+        try expect(captions.unsavedSentences() == 2, "Both sentences are unsaved")
+        let excerpt = captions.transcript(since: mark)
+        try expect(excerpt.segments.map(\.text) == ["two"], "A class keeps only what was said in it")
+        captions.markSaved(excerpt)
+        try expect(captions.unsavedSentences() == 1, "Saving the class leaves the sentence before it")
+        captions.eraseTranscript()
+        try expect(captions.transcript.isEmpty && captions.unsavedSentences() == 0, "Clearing removes everything")
+        captions.add(CaptionSegment(start: 0, end: 1, text: "three"))
+        captions.markSaved(excerpt)
+        try expect(captions.unsavedSentences() == 1, "An excerpt of the old transcript says nothing about the new one")
+        try expect(captions.transcript(since: mark).segments.map(\.text) == ["three"],
+                   "After clearing, the new transcript belongs to the class as a whole")
+        captions.setHidden(true)
+        try expect(captions.hidden && !captions.isShowing, "Hidden captions don't show")
+        captions.setHidden(false)
+    }
+
+    private static func testClassPermissions() throws {
+        func check(_ id: String, _ state: PermissionCheck.State) -> PermissionCheck {
+            PermissionCheck(id: id, title: id, purpose: "", state: state, needsRelaunch: false)
+        }
+        let all = [check("screen", .granted), check("input", .missing), check("mic", .missing), check("speech", .notAsked),
+                   check("camera", .missing)]
+        let quiet = CourseMode(id: "a", name: "a", keystrokes: false), talk = CourseMode(id: "b", name: "b", captions: true)
+        try expect(ClassSession.missingPermissions(for: quiet, in: all).isEmpty, "A class without keystrokes needs no Input Monitoring")
+        try expect(ClassSession.missingPermissions(for: talk, in: all).map(\.id) == ["input", "mic"],
+                   "A class with captions needs the microphone; macOS asks for speech itself")
+    }
+
+    private static func testQuitQuestion() throws {
+        try expect(QuitCheck.concerns(recording: false, unsaved: 0, inClass: false).isEmpty && QuitCheck.offer(for: []) == nil,
+                   "Nothing going on: quit at once")
+        let all = QuitCheck.concerns(recording: true, unsaved: 3, inClass: true)
+        try expect(all == [.recording, .transcript(3), .inClass] && QuitCheck.offer(for: all) == .stopRecording,
+                   "A running recording comes first")
+        try expect(QuitCheck.offer(for: QuitCheck.concerns(recording: false, unsaved: 1, inClass: true)) == .saveTranscript,
+                   "An unsaved transcript should be offered for saving")
+        try expect(QuitCheck.offer(for: [.inClass]) == .endClass, "A class is ended before quitting")
+    }
+
+    /// The first mode that shows every key asks, and modes stay hidden while
+    /// the overlays are hidden.
+    private static func testChoosingCourseModes() throws {
+        let suite = "TeachLensSelfTest.modes.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suite) else { throw SelfTestError.failure("defaults") }
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let keystrokes = KeystrokeController(store: KeystrokeSettingsStore(defaults: defaults))
+        let spotlight = SpotlightController(store: SpotlightSettingsStore(defaults: defaults))
+        let modes = CourseModeController(keystrokes: keystrokes, spotlight: spotlight, store: CourseModeStore(defaults: defaults))
+        keystrokes.setHidden(true)
+        spotlight.setSuspended(true)
+        defer { keystrokes.stop() }
+        var asked = 0, answer = false
+        modes.confirmEveryKey = { asked += 1; return answer }
+        guard let coding = CourseMode.builtIns.first(where: { $0.id == "coding" }),
+              let focus = CourseMode.builtIns.first(where: { $0.id == "focus" }),
+              let lecture = CourseMode.builtIns.first(where: { $0.id == "lecture" }) else { throw SelfTestError.failure("modes") }
+        modes.choose(lecture, showToast: false)
+        try expect(asked == 0, "A mode with shortcuts only doesn't ask")
+        modes.choose(coding, showToast: false)
+        try expect(asked == 1 && keystrokes.settings.filter == .modifiers && keystrokes.settings.showHistory
+            && modes.currentModeID == "coding", "Declining keeps the mode, with shortcuts only")
+        answer = true
+        modes.choose(coding, showToast: false)
+        try expect(asked == 2 && keystrokes.settings.filter == .none, "Agreeing shows every key")
+        modes.choose(focus, showToast: false)
+        try expect(spotlight.spotlightOn && !spotlight.isShowing && !keystrokes.settings.enabled, "Focus is set up, but hidden")
+        modes.choose(lecture, showToast: false)
+        try expect(keystrokes.settings.enabled && keystrokes.hidden && !keystrokes.isActive && !spotlight.spotlightOn,
+                   "Changing the mode must not end \"Hide overlays\"")
+    }
+
+    private static func testRoomForKeystrokeCaption() throws {
+        var settings = KeystrokeSettings()
+        let plain = settings.occupiedHeight
+        settings.customShortcuts = [CustomShortcut(keys: ["MetaLeft", "KeyK"], label: " ")]
+        try expect(settings.occupiedHeight == plain, "A shortcut without a caption takes no more room")
+        settings.customShortcuts[0].label = "Brush"
+        try expect(settings.occupiedHeight >= plain + 30, "Captions must keep clear of a shortcut's own caption")
     }
 
     private static func testSettingsGroups() throws {

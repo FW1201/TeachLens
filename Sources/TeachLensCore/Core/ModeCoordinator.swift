@@ -70,6 +70,12 @@ final class ModeCoordinator {
     var onRecordingPauseChanged: ((Bool) -> Void)?
     /// The recorded length so far, without pauses; nil when not recording.
     var recordingElapsed: TimeInterval? { recordingController.elapsed }
+    /// Whether the teacher's voice is being recorded; can change when a
+    /// microphone is unplugged.
+    var recordingHasVoice: Bool { recordingController.recordsVoice }
+    var onRecordingVoiceChanged: (() -> Void)?
+    /// Opens Settings on one pane.
+    var onOpenSettingsPane: ((String) -> Void)?
     /// Invoked when live zoom starts/stops so global Control+Up/Down zoom
     /// hotkeys can be registered only while live zoom is active.
     var onBeginLiveZoomNavigation: (() -> Void)?
@@ -525,6 +531,8 @@ final class ModeCoordinator {
             self?.exitActiveMode()
         }
         recordingController.onPauseChange = { [weak self] paused in self?.onRecordingPauseChanged?(paused) }
+        recordingController.onVoiceChange = { [weak self] in self?.onRecordingVoiceChanged?() }
+        recordingController.onOpenSettings = { [weak self] in self?.onOpenSettingsPane?("Record") }
         recordingController.toggle(region: region) { [weak self] recording in
             self?.onRecordingStateChanged?(recording)
         }

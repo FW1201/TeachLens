@@ -10,6 +10,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     private var languageObserver: NSObjectProtocol?
     private var classSession: ClassSession?
     private var classItem: NSMenuItem?
+    /// "Save Last Class…", shown while there is something to save.
+    private weak var classRecordItem: NSMenuItem?
     private var graphicalItem: NSMenuItem?
     private var isRecording = false
     private var recordingPaused = false
@@ -18,12 +20,15 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     private var recordingItems: [NSMenuItem] = []
     private weak var pauseItem: NSMenuItem?
     private var recordingElapsed: (() -> TimeInterval?)?
+    private var recordingHasVoice: (() -> Bool)?
+    /// Shown under Stop and Pause while the teacher's voice isn't recorded.
+    private weak var noVoiceItem: NSMenuItem?
     private let clipboardMenu = ClipboardNSMenu()
     /// The display stays on during a class or a recording.
     private let keepAwake = IdleSleepAssertion()
     private var onboarding: OnboardingController?
-    /// What was showing before "Hide overlays", to bring it back.
-    private var hiddenOverlays: (spotlight: Bool, captions: Bool)?
+    /// "Hide overlays" is on.
+    private var overlaysHidden = false
     private let shortcutCard = ShortcutCard()
 
     /// Rebuilds the status menu and Settings in the newly chosen language.
@@ -150,9 +155,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.shortcutCard.controlHeld(alone: alone)
         }
         let courseModeController = CourseModeController(keystrokes: keystrokeController, spotlight: spotlightController)
-        courseModeController.setCaptions = { [weak captionController] on in
-            captionController?.setEnabled(on)
+        courseModeController.setCaptions = { [weak captionController] on, explain in
+            captionController?.setEnabled(on, explain: explain)
         }
+        courseModeController.overlaysHidden = { [weak self] in self?.overlaysHidden ?? false }
         courseModeController.captionsEnabled = { [weak captionController] in
             captionController?.isRunning ?? false
         }
@@ -199,6 +205,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         let classSession = ClassSession(courseModes: courseModeController, testCenter: testCenter)
         classSession.onChange = { [weak self] inClass in self?.classStateChanged(inClass) }
+        classSession.onRecordChange = { [weak self] in self?.updateClassRecordItem() }
         classSession.openCheck = { [weak self] in self?.appController?.openSettingsPane("Check") }
         classSession.isRecording = { [weak self] in self?.isRecording ?? false }
         classSession.makeRecord = { ClassRecord(captions: captionController, whiteboard: whiteboardController) }
@@ -222,12 +229,16 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             captionController?.recordingStateChanged(recording)
             if !recording { self?.offerCaptionExport(captionController) }
         }
-        modeCoordinator.onRecordingPauseChanged = { [weak self] paused in
+        modeCoordinator.onRecordingPauseChanged = { [weak self, weak captionController] paused in
+            captionController?.recordingPauseChanged(paused)
             self?.recordingPaused = paused
             self?.graphicalTools?.recordingPaused = paused
             self?.updateRecordingIndicator()
         }
         recordingElapsed = { [weak modeCoordinator] in modeCoordinator?.recordingElapsed }
+        recordingHasVoice = { [weak modeCoordinator] in modeCoordinator?.recordingHasVoice ?? true }
+        modeCoordinator.onRecordingVoiceChanged = { [weak self] in self?.updateRecordingIndicator() }
+        modeCoordinator.onOpenSettingsPane = { [weak self] in self?.appController?.openSettingsPane($0) }
         hotkeyService.start()
         keystrokeController.start()
         spotlightController.start()
@@ -258,6 +269,32 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         graphicalTools?.screenConfigurationChanged()
     }
 
+    /// Quitting during a class, a recording or with an unsaved transcript is
+    /// usually a slip, so ask once.
+    public func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let classSession, let captions = appController?.captionController else { return .terminateNow }
+        let concerns = QuitCheck.concerns(recording: isRecording, unsaved: captions.unsavedSentences(),
+                                          inClass: classSession.inClass)
+        switch QuitCheck.ask(concerns) {
+        case .cancel:
+            return .terminateCancel
+        case .accept(.stopRecording):
+            // The video is saved in its own dialog; quitting comes after that.
+            appController?.toggleRecording()
+            return .terminateCancel
+        case .accept(.saveTranscript):
+            // A class is saved as a whole, with its whiteboard pages.
+            if let record = classSession.record ?? classSession.lastRecord, record.summary != nil, !record.save() {
+                return .terminateCancel
+            }
+            if captions.unsavedSentences() > 0, !captions.exportTranscript("txt") { return .terminateCancel }
+        case .accept(.endClass), .quit:
+            break
+        }
+        classSession.endQuietly()
+        return .terminateNow
+    }
+
     public func applicationWillTerminate(_ notification: Notification) {
         SingleInstance.release()
     }
@@ -267,6 +304,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     private func updateRecordingIndicator() {
         guard let statusItem, let button = statusItem.button else { return }
         for item in recordingItems { item.isHidden = !isRecording }
+        let voice = recordingHasVoice?() ?? true
+        if voice { noVoiceItem?.isHidden = true }
         pauseItem?.title = recordingPaused ? L10n.t("Resume Recording", "繼續錄影") : L10n.t("Pause Recording", "暫停錄影")
         pauseItem?.image = Self.menuSymbol(recordingPaused ? "play.circle" : "pause.circle")
         recordingClock?.invalidate()
@@ -279,13 +318,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             statusItem.length = NSStatusItem.squareLength
             return
         }
-        let config = NSImage.SymbolConfiguration(paletteColors: [recordingPaused ? .systemOrange : .systemRed])
-        let image = NSImage(systemSymbolName: recordingPaused ? "pause.circle.fill" : "record.circle.fill",
-                            accessibilityDescription: recordingPaused ? L10n.t("Recording paused", "錄影已暫停")
-                                : L10n.t("Recording", "錄影中"))?
-            .withSymbolConfiguration(config)
-        image?.size = NSSize(width: Self.menuBarIconGlyph, height: Self.menuBarIconGlyph)
-        button.image = image
+        button.image = Self.recordingIcon(paused: recordingPaused, voice: voice)
         button.contentTintColor = nil
         button.imagePosition = .imageLeading
         // Digits of one width, so the icons beside it stay put.
@@ -298,6 +331,33 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         RunLoop.main.add(clock, forMode: .common)
         recordingClock = clock
+    }
+
+    /// The record or pause sign, followed by a crossed-out microphone while the
+    /// teacher's voice isn't recorded.
+    static func recordingIcon(paused: Bool, voice: Bool) -> NSImage {
+        var signs = [paused ? "pause.circle.fill" : "record.circle.fill"]
+        if !voice { signs.append("mic.slash.fill") }
+        let glyph = menuBarIconGlyph
+        let image = NSImage(size: NSSize(width: glyph * CGFloat(signs.count) + CGFloat(signs.count - 1) * 3, height: glyph),
+                            flipped: false) { _ in
+            for (index, name) in signs.enumerated() {
+                let color: NSColor = index > 0 || paused ? .systemOrange : .systemRed
+                let config = NSImage.SymbolConfiguration(pointSize: glyph, weight: .regular)
+                    .applying(NSImage.SymbolConfiguration(paletteColors: [color]))
+                guard let sign = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
+                    .withSymbolConfiguration(config) else { continue }
+                let scale = min(glyph / sign.size.width, glyph / sign.size.height)
+                let size = NSSize(width: sign.size.width * scale, height: sign.size.height * scale)
+                sign.draw(in: NSRect(x: CGFloat(index) * (glyph + 3) + (glyph - size.width) / 2, y: (glyph - size.height) / 2,
+                                     width: size.width, height: size.height))
+            }
+            return true
+        }
+        let state = paused ? L10n.t("Recording paused", "錄影已暫停") : L10n.t("Recording", "錄影中")
+        image.accessibilityDescription = voice ? state
+            : state + L10n.t(", without your voice", "，沒有錄到你的聲音")
+        return image
     }
 
     private func showRecordingTime() {
@@ -337,7 +397,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         stopItem.image = Self.menuSymbol("stop.circle")
         let pauseItem = NSMenuItem(title: "", action: #selector(AppController.togglePauseRecording), keyEquivalent: "")
         self.pauseItem = pauseItem
-        recordingItems = [stopItem, pauseItem, .separator()]
+        let noVoiceItem = NSMenuItem(title: L10n.t("Your voice isn’t being recorded", "沒有錄到你的聲音"), action: nil, keyEquivalent: "")
+        noVoiceItem.image = Self.menuSymbol("mic.slash")
+        self.noVoiceItem = noVoiceItem
+        recordingItems = [stopItem, pauseItem, noVoiceItem, .separator()]
         for item in recordingItems {
             item.target = controller
             item.isHidden = true
@@ -348,6 +411,13 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         classItem.target = self
         self.classItem = classItem
         menu.addItem(classItem)
+        let classRecordItem = NSMenuItem(title: L10n.t("Save Last Class…", "儲存上一堂課的紀錄…"),
+                                         action: #selector(saveClassRecord(_:)), keyEquivalent: "")
+        classRecordItem.target = self
+        classRecordItem.image = Self.menuSymbol("tray.and.arrow.down")
+        self.classRecordItem = classRecordItem
+        updateClassRecordItem()
+        menu.addItem(classRecordItem)
 
         let modesItem = NSMenuItem(title: L10n.t("Course Mode", "課程模式"), action: nil, keyEquivalent: "")
         modesItem.image = Self.menuSymbol("square.stack")
@@ -450,27 +520,23 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// Control+Option+Command+H: hide everything students can see at once, and
-    /// bring exactly that back on the second press.
+    /// bring it back on the second press. Captions keep listening, and a course
+    /// mode chosen meanwhile shows up when the overlays come back.
     private func toggleHideOverlays(keystrokes: KeystrokeController, spotlight: SpotlightController,
                                     captions: CaptionController) {
-        if let hidden = hiddenOverlays {
-            keystrokes.setHidden(false)
-            spotlight.setSpotlight(hidden.spotlight)
-            spotlight.setSuspended(false)
-            captions.setEnabled(hidden.captions)
-            hiddenOverlays = nil
+        overlaysHidden.toggle()
+        keystrokes.setHidden(overlaysHidden)
+        spotlight.setSuspended(overlaysHidden)
+        captions.setHidden(overlaysHidden)
+        if !overlaysHidden {
             GlassToast.shared.show(symbol: "eye", title: L10n.t("Overlays back", "已恢復畫面提示"))
         } else {
-            hiddenOverlays = (spotlight.spotlightOn, captions.isRunning)
-            keystrokes.setHidden(true)
-            spotlight.setSpotlight(false)
-            spotlight.setSuspended(true)
-            captions.setEnabled(false)
             let settings = UserDefaultsSettingsStore().load()
             let keys = HotkeyConflicts.displayString(keyCode: settings.hideOverlaysHotKeyCode,
                                                      modifiers: settings.hideOverlaysHotKeyModifiers)
             GlassToast.shared.show(symbol: "eye.slash", title: L10n.t("All overlays hidden", "已隱藏所有畫面提示"),
-                                   message: L10n.t("Press \(keys) again to bring them back.", "再按 \(keys) 恢復。"))
+                                   message: L10n.t("Press \(keys) again to bring them back.", "再按 \(keys) 恢復。")
+                                       + (captions.isRunning ? L10n.t(" Captions keep listening.", "字幕仍在收音。") : ""))
         }
     }
 
@@ -494,6 +560,14 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func toggleClass(_ sender: NSMenuItem) {
         classSession?.toggle()
+    }
+
+    @objc private func saveClassRecord(_ sender: NSMenuItem) {
+        classSession?.lastRecord?.save()
+    }
+
+    private func updateClassRecordItem() {
+        classRecordItem?.isHidden = classSession?.lastRecord == nil
     }
 
     @objc private func openCheckAndTest(_ sender: NSMenuItem) {

@@ -31,8 +31,8 @@ private final class RecordingEngine: @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.teachlens.recorder")
     private let writer: AVAssetWriter
     private let videoInput: AVAssetWriterInput
-    private let systemAudioInput: AVAssetWriterInput?
-    private let micInput: AVAssetWriterInput?
+    private let systemAudio: SoundTrackInput?
+    private let microphone: SoundTrackInput?
     private let videoSettings: [String: Any]
     private let width: Int
     private let height: Int
@@ -73,28 +73,8 @@ private final class RecordingEngine: @unchecked Sendable {
         videoInput.expectsMediaDataInRealTime = true
         if writer.canAdd(videoInput) { writer.add(videoInput) }
 
-        let audioSettings: [String: Any] = [
-            AVFormatIDKey: kAudioFormatMPEG4AAC,
-            AVNumberOfChannelsKey: 2,
-            AVSampleRateKey: 48_000,
-            AVEncoderBitRateKey: 128_000
-        ]
-        if systemAudio {
-            let input = AVAssetWriterInput(mediaType: .audio, outputSettings: audioSettings)
-            input.expectsMediaDataInRealTime = true
-            systemAudioInput = writer.canAdd(input) ? input : nil
-            if let systemAudioInput { writer.add(systemAudioInput) }
-        } else {
-            systemAudioInput = nil
-        }
-        if microphone {
-            let input = AVAssetWriterInput(mediaType: .audio, outputSettings: audioSettings)
-            input.expectsMediaDataInRealTime = true
-            micInput = writer.canAdd(input) ? input : nil
-            if let micInput { writer.add(micInput) }
-        } else {
-            micInput = nil
-        }
+        self.systemAudio = systemAudio ? SoundTrackInput(writer: writer) : nil
+        self.microphone = microphone ? SoundTrackInput(writer: writer) : nil
     }
 
     func startWriting() async {
@@ -169,32 +149,32 @@ private final class RecordingEngine: @unchecked Sendable {
     func appendSystemAudio(_ box: SampleBufferBox) {
         queue.async {
             guard self.sessionStarted, !self.finished, self.writer.status == .writing,
-                  let input = self.systemAudioInput, input.isReadyForMoreMediaData else { return }
+                  let track = self.systemAudio else { return }
             // Avoid creating an entirely-silent track by dropping leading silent
             // buffers until the first real audio; once audio has started, append
             // every buffer (including later silence) so the timeline stays
-            // continuous. Dropping silent buffers mid-stream punches gaps that
-            // the AAC encoder turns into pops.
+            // continuous.
             if !self.systemAudioStarted {
                 guard self.hasNonZeroAudioSamples(box.buffer) else { return }
                 self.systemAudioStarted = true
             }
             guard let sampleBuffer = self.retimedAudioSampleBuffer(box.buffer) else { return }
-            input.append(sampleBuffer)
+            track.append(sampleBuffer)
         }
     }
 
-    func appendMicrophone(_ box: SampleBufferBox) {
+    /// `time` is when it was captured, on the clock the pictures use.
+    func appendMicrophone(_ box: SampleBufferBox, capturedAt time: CMTime) {
         queue.async {
             guard self.sessionStarted, !self.finished, self.writer.status == .writing,
-                  let input = self.micInput, input.isReadyForMoreMediaData else { return }
+                  let track = self.microphone else { return }
             if !self.micStarted {
                 guard self.hasNonZeroAudioSamples(box.buffer) else { return }
                 self.micStarted = true
             }
             let writerSource = self.limitedMicrophoneSampleBuffer(box.buffer) ?? box.buffer
-            guard let sampleBuffer = self.retimedAudioSampleBuffer(writerSource) else { return }
-            input.append(sampleBuffer)
+            guard let sampleBuffer = self.retimedAudioSampleBuffer(writerSource, capturedAt: time) else { return }
+            track.append(sampleBuffer)
         }
     }
 
@@ -215,8 +195,8 @@ private final class RecordingEngine: @unchecked Sendable {
                 self.writer.endSession(atSourceTime: endTime)
             }
             self.videoInput.markAsFinished()
-            self.systemAudioInput?.markAsFinished()
-            self.micInput?.markAsFinished()
+            self.systemAudio?.input.markAsFinished()
+            self.microphone?.input.markAsFinished()
             let url = self.url
             self.writer.finishWriting {
                 if self.writer.status == .completed {
@@ -287,9 +267,9 @@ private final class RecordingEngine: @unchecked Sendable {
 
     /// Retimes an audio buffer by shifting only its presentation timestamps onto
     /// the writer timeline while preserving the capture API's timing layout.
-    private func retimedAudioSampleBuffer(_ sampleBuffer: CMSampleBuffer) -> CMSampleBuffer? {
+    private func retimedAudioSampleBuffer(_ sampleBuffer: CMSampleBuffer, capturedAt time: CMTime? = nil) -> CMSampleBuffer? {
         let originalPresentation = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
-        guard let newPresentation = movieTime(for: originalPresentation) else { return nil }
+        guard let newPresentation = movieTime(for: time ?? originalPresentation) else { return nil }
         let offset = CMTimeSubtract(newPresentation, originalPresentation)
         guard offset.isValid, offset.isNumeric else { return nil }
 
@@ -337,27 +317,7 @@ private final class RecordingEngine: @unchecked Sendable {
         }
         guard copyStatus == noErr else { return sampleBuffer }
 
-        let knee: Float = 0.98
-        var limited = false
-        data.withUnsafeMutableBytes { rawBuffer in
-            let samples = rawBuffer.bindMemory(to: Float.self)
-            for index in samples.indices {
-                let sample = samples[index]
-                if !sample.isFinite {
-                    samples[index] = 0
-                    limited = true
-                    continue
-                }
-
-                let magnitude = abs(sample)
-                if magnitude > knee {
-                    let excess = magnitude - knee
-                    let softened = knee + (1 - knee) * (excess / (excess + 1))
-                    samples[index] = sample < 0 ? -softened : softened
-                    limited = true
-                }
-            }
-        }
+        let limited = data.withUnsafeMutableBytes { SoftLimiter.limit($0.bindMemory(to: Float.self)) }
         guard limited else { return sampleBuffer }
 
         var limitedBlockBuffer: CMBlockBuffer?
@@ -583,22 +543,31 @@ private final class RecordingStreamOutput: NSObject, SCStreamOutput, @unchecked 
             // Microphone audio (ScreenCaptureKit, macOS 15+) shares the video
             // clock, so it aligns with the writer session.
             if #available(macOS 15.0, *), type == .microphone {
-                engine.appendMicrophone(SampleBufferBox(buffer: sampleBuffer))
+                engine.appendMicrophone(SampleBufferBox(buffer: sampleBuffer),
+                                        capturedAt: CMSampleBufferGetPresentationTimeStamp(sampleBuffer))
             }
         }
     }
 }
 
-/// Forwards microphone buffers to the engine.
+/// Forwards microphone buffers to the engine, stamped with the clock the
+/// pictures use, so that sound from another microphone still fits.
 private final class RecordingMicOutput: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate, @unchecked Sendable {
     private let engine: RecordingEngine
+    private let clock: CMClock?
 
-    init(engine: RecordingEngine) {
+    init(engine: RecordingEngine, clock: CMClock?) {
         self.engine = engine
+        self.clock = clock
     }
 
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
-        engine.appendMicrophone(SampleBufferBox(buffer: sampleBuffer))
+        var time = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+        if let clock {
+            let converted = CMSyncConvertTime(time, from: clock, to: CMClockGetHostTimeClock())
+            if converted.isNumeric { time = converted }
+        }
+        engine.appendMicrophone(SampleBufferBox(buffer: sampleBuffer), capturedAt: time)
     }
 }
 
@@ -662,6 +631,15 @@ final class RecordingController {
     private var clipEditor: VideoClipEditorController?
     /// Called when the recording pauses or goes on.
     var onPauseChange: ((Bool) -> Void)?
+    /// Whether the teacher's voice is being recorded right now.
+    private(set) var recordsVoice = false { didSet { if recordsVoice != oldValue { onVoiceChange?() } } }
+    var onVoiceChange: (() -> Void)?
+    /// Opens Settings ▸ Record.
+    var onOpenSettings: (() -> Void)?
+    /// The microphone in use, and what to watch while it records.
+    private var microphoneID: String?
+    private var microphoneObservers: [NSObjectProtocol] = []
+    private static let askedAboutVoiceKey = "askedAboutRecordingVoice"
 
     init(
         captureService: ScreenCaptureService,
@@ -732,7 +710,35 @@ final class RecordingController {
                 tint: .orange, duration: 5)
         }
         isStartingRecording = true
+        askAboutVoiceOnce()
+        if settingsStore.load().recordMicrophone, permissionService.microphoneStatus() == .notDetermined {
+            // Before the recording starts, so macOS's question isn't in it.
+            permissionService.requestMicrophoneAccess { [weak self] in self?.start(region: region, on: display) }
+        } else {
+            start(region: region, on: display)
+        }
+    }
 
+    /// Without the microphone a lesson is silent, and nothing on screen says
+    /// so. Asked once, before the first recording.
+    private func askAboutVoiceOnce() {
+        let defaults = UserDefaults.standard
+        var settings = settingsStore.load()
+        guard !settings.recordMicrophone, !defaults.bool(forKey: Self.askedAboutVoiceKey) else { return }
+        defaults.set(true, forKey: Self.askedAboutVoiceKey)
+        let alert = NSAlert()
+        alert.messageText = L10n.t("Record your voice too?", "要錄進你的聲音嗎？")
+        alert.informativeText = L10n.t("Otherwise the video has no sound from you. You can change this in Settings ▸ Record.",
+                                       "不錄的話，影片裡不會有你的聲音。之後可在「設定 ▸ 錄影」更改。")
+        alert.addButton(withTitle: L10n.t("Record My Voice", "錄進我的聲音"))
+        alert.addButton(withTitle: L10n.t("Screen Only", "只錄畫面"))
+        NSApp.activate(ignoringOtherApps: true)
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        settings.recordMicrophone = true
+        settingsStore.save(settings)
+    }
+
+    private func start(region: Bool, on display: DisplayDescriptor) {
         if region {
             selectRegion(on: display) { [weak self] rect in
                 guard let self else { return }
@@ -767,6 +773,7 @@ final class RecordingController {
                 self.isRecording = true
                 self.timeline = RecordingTimeline(startedAt: Self.captureClock.seconds)
                 self.onStateChange?(true)
+                self.announceGaps()
             } catch {
                 self.isStartingRecording = false
                 if let url = self.engine?.url { try? FileManager.default.removeItem(at: url) }
@@ -859,10 +866,9 @@ final class RecordingController {
         if wantsSystemAudio {
             configuration.capturesAudio = true
         }
-        // Only attempt the microphone when already authorized; requesting access
-        // without a bundled usage description would crash the bare executable.
-        let wantsMic = settings.recordMicrophone
-            && AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
+        // A microphone plugged in later is recorded from then on, so the track
+        // is there even when none is connected yet.
+        let wantsMic = settings.recordMicrophone && permissionService.microphoneStatus() == .granted
 
         let url = try vault.newFile(named: ImageExporter.suggestedName(), extension: "mov")
         let engine = try RecordingEngine(
@@ -889,28 +895,122 @@ final class RecordingController {
         self.streamOutput = output
         self.stream = stream
 
-        if wantsMic, let device = AudioDevices.microphone(forID: settings.microphoneDeviceID) {
-            try? setupMicrophone(device: device, engine: engine, windNoiseRemoval: settings.recordNoiseCancellation)
+        if wantsMic {
+            if let device = AudioDevices.microphone(forID: settings.microphoneDeviceID) {
+                try? setupMicrophone(device: device, engine: engine, windNoiseRemoval: settings.recordNoiseCancellation)
+            }
+            watchMicrophones(engine: engine)
         }
 
         try await stream.startCapture()
         teacherWindows = TeacherWindowFilter(stream: stream, displayID: display.id)
     }
 
+    /// Says at the start what the video won't have, instead of leaving the
+    /// teacher to find out after class.
+    private func announceGaps() {
+        let settings = settingsStore.load()
+        var gaps = RecordingGap.find(
+            wantsVoice: settings.recordMicrophone, microphone: permissionService.microphoneStatus(),
+            hasMicrophone: AudioDevices.microphone(forID: settings.microphoneDeviceID) != nil,
+            wantsCamera: settings.webcamEnabled, camera: permissionService.cameraStatus(),
+            hasCamera: VideoDevices.camera(forID: settings.webcamDeviceID) != nil)
+        // Allowed and connected, but it couldn't be opened.
+        if !recordsVoice, !gaps.contains(where: \.isVoice) { gaps.insert(.microphoneMissing, at: 0) }
+        guard let first = gaps.first else { return }
+        let action: GlassToast.Action
+        switch first {
+        case .microphoneDenied:
+            action = GlassToast.Action(title: L10n.t("Allow…", "允許…")) { [permissionService] in permissionService.openMicrophoneSettings() }
+        case .cameraDenied:
+            action = GlassToast.Action(title: L10n.t("Allow…", "允許…")) { [permissionService] in permissionService.openCameraSettings() }
+        case .voiceOff, .microphoneMissing, .cameraMissing:
+            action = GlassToast.Action(title: L10n.t("Settings", "設定")) { [weak self] in self?.onOpenSettings?() }
+        }
+        GlassToast.shared.show(
+            symbol: first.isVoice ? "mic.slash.fill" : "video.slash.fill",
+            title: first.isVoice ? L10n.t("This recording won’t have your voice", "這段錄影沒有你的聲音")
+                : L10n.t("This recording won’t show the camera", "這段錄影沒有相機畫面"),
+            message: gaps.map(\.explanation).joined(separator: "\n"),
+            tint: .orange, action: action, duration: 6)
+    }
+
+    /// A microphone that is unplugged would leave the rest of the lesson
+    /// silent, so another one takes over, and one plugged in later is used.
+    private func watchMicrophones(engine: RecordingEngine) {
+        let center = NotificationCenter.default
+        let changed: @Sendable (Notification) -> Void = { [weak self, weak engine] note in
+            let device = note.object as? AVCaptureDevice
+            guard device == nil || device?.hasMediaType(.audio) == true else { return }
+            let id = device?.uniqueID
+            let gone = note.name != AVCaptureDevice.wasConnectedNotification
+            MainActor.assumeIsolated {
+                guard let self, let engine, engine === self.engine else { return }
+                self.microphoneChanged(id: id, gone: gone, engine: engine)
+            }
+        }
+        microphoneObservers = [AVCaptureDevice.wasDisconnectedNotification, AVCaptureDevice.wasConnectedNotification,
+                               AVCaptureSession.runtimeErrorNotification].map {
+            center.addObserver(forName: $0, object: nil, queue: .main, using: changed)
+        }
+    }
+
+    /// `id` is nil when the sound session itself failed.
+    private func microphoneChanged(id: String?, gone: Bool, engine: RecordingEngine) {
+        guard isRecording || isStartingRecording, !isStoppingRecording else { return }
+        if gone {
+            guard recordsVoice, id == nil && captureSession?.isRunning == false || id == microphoneID else { return }
+        } else {
+            guard !recordsVoice else { return }
+        }
+        let lost = microphoneID
+        stopMicrophone()
+        let settings = settingsStore.load()
+        let device = AudioDevices.replacement(for: lost, preferred: settings.microphoneDeviceID)
+        if let device { try? setupMicrophone(device: device, engine: engine, windNoiseRemoval: settings.recordNoiseCancellation) }
+        if recordsVoice, let device {
+            GlassToast.shared.show(
+                symbol: "mic.fill", title: L10n.t("Now recording with another microphone", "已改用另一支麥克風錄音"),
+                message: device.localizedName, tint: .orange, duration: 5)
+        } else {
+            GlassToast.shared.show(
+                symbol: "mic.slash.fill", title: L10n.t("The microphone is gone", "麥克風中斷了"),
+                message: L10n.t("Your voice isn’t recorded until you plug one in.", "接上麥克風之前，錄不到你的聲音。"),
+                tint: .red, duration: 8)
+        }
+    }
+
+    private func stopMicrophone() {
+        captureSession?.stopRunning()
+        captureSession = nil
+        micOutput = nil
+        microphoneID = nil
+        recordsVoice = false
+    }
+
+    private func stopWatchingMicrophones() {
+        microphoneObservers.forEach(NotificationCenter.default.removeObserver)
+        microphoneObservers = []
+    }
+
     private func setupMicrophone(device: AVCaptureDevice, engine: RecordingEngine, windNoiseRemoval: Bool) throws {
         let session = AVCaptureSession()
         let input = try AVCaptureDeviceInput(device: device)
+        guard session.canAddInput(input) else { return }
         if windNoiseRemoval {
             _ = AudioDevices.setWindNoiseRemoval(true, on: input)
         }
-        if session.canAddInput(input) { session.addInput(input) }
+        session.addInput(input)
         let output = AVCaptureAudioDataOutput()
-        let micOut = RecordingMicOutput(engine: engine)
+        guard session.canAddOutput(output) else { return }
+        session.addOutput(output)
+        let micOut = RecordingMicOutput(engine: engine, clock: session.synchronizationClock)
         output.setSampleBufferDelegate(micOut, queue: sampleQueue)
-        if session.canAddOutput(output) { session.addOutput(output) }
         session.startRunning()
         self.captureSession = session
         self.micOutput = micOut
+        microphoneID = device.uniqueID
+        recordsVoice = session.isRunning
     }
 
     /// The recording at `url` can't go on: macOS ended the capture (a display
@@ -934,10 +1034,8 @@ final class RecordingController {
         isStoppingRecording = true
         isFinalizingRecording = true
         hideBorder()
-
-        captureSession?.stopRunning()
-        captureSession = nil
-        micOutput = nil
+        stopWatchingMicrophones()
+        stopMicrophone()
 
         let engine = self.engine
         let stream = self.stream
@@ -995,6 +1093,21 @@ final class RecordingController {
     private static func makeMP4(from movie: URL) async -> URL {
         let target = RecordingVault.freeURL(in: movie.deletingLastPathComponent(),
                                             name: movie.deletingPathExtension().lastPathComponent, extension: "mp4")
+        if await SoundMixdown.isNeeded(for: movie) {
+            // A long lesson takes a moment.
+            let notice = Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                guard !Task.isCancelled else { return }
+                GlassToast.shared.show(symbol: "waveform", title: L10n.t("Preparing the video…", "正在準備影片…"), duration: 60)
+            }
+            let mixed = await SoundMixdown.write(movie, to: target)
+            notice.cancel()
+            GlassToast.shared.hide(titled: L10n.t("Preparing the video…", "正在準備影片…"))
+            if mixed {
+                try? FileManager.default.removeItem(at: movie)
+                return target
+            }
+        }
         guard let session = AVAssetExportSession(asset: AVURLAsset(url: movie), presetName: AVAssetExportPresetPassthrough) else {
             return movie
         }
@@ -1047,8 +1160,7 @@ final class RecordingController {
             return
         }
         do {
-            try? FileManager.default.removeItem(at: destination)
-            try FileManager.default.moveItem(at: video, to: destination)
+            try VideoPlacement.place(video, at: destination, keepingOriginal: false)
         } catch {
             NSAlert(error: error).runModal()
             decideUnsaved(video, original: original)
@@ -1056,12 +1168,7 @@ final class RecordingController {
         }
         if video != original { try? FileManager.default.removeItem(at: original) }
         isFinalizingRecording = false
-        GlassToast.shared.show(
-            symbol: "checkmark.circle.fill", title: L10n.t("Recording saved", "錄影已儲存"),
-            message: destination.lastPathComponent, tint: .green,
-            action: GlassToast.Action(title: L10n.t("Show", "顯示")) {
-                NSWorkspace.shared.activateFileViewerSelecting([destination])
-            })
+        ExportFeedback.saved(destination, title: L10n.t("Recording saved", "錄影已儲存"))
     }
 
     /// A recording is deleted only when the teacher says so.
@@ -1156,25 +1263,11 @@ final class RecordingController {
 
         let action = Self.trimSaveAction(editedURL: editedURL, originalURL: originalURL)
         if panel.runModal() == .OK, let destination = panel.url {
-            if destination != originalURL {
-                try? FileManager.default.removeItem(at: destination)
-            }
             do {
-                switch action {
-                case .move:
-                    // Move the exported temp file into place; original untouched.
-                    if destination != editedURL {
-                        try FileManager.default.moveItem(at: editedURL, to: destination)
-                    }
-                case .copy:
-                    // No edits: copy the user's original, preserving the source.
-                    if destination != editedURL {
-                        try FileManager.default.copyItem(at: editedURL, to: destination)
-                    }
-                }
+                try VideoPlacement.place(editedURL, at: destination, keepingOriginal: action == .copy)
+                ExportFeedback.saved(destination, title: L10n.t("Video saved", "影片已儲存"))
             } catch {
-                let alert = NSAlert(error: error)
-                alert.runModal()
+                NSAlert(error: error).runModal()
             }
         } else if action == .move {
             // Discard the temp export; never delete the user's original file.
@@ -1224,9 +1317,8 @@ final class RecordingController {
     }
 
     private func cleanup() {
-        captureSession?.stopRunning()
-        captureSession = nil
-        micOutput = nil
+        stopWatchingMicrophones()
+        stopMicrophone()
         stream = nil
         streamStop = nil
         streamOutput = nil

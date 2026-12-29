@@ -1,18 +1,15 @@
 import AppKit
 
-/// After a file is written, says where it went and offers to show it.
+/// Feedback after saving a file: a notice with "Show", or an alert when it failed.
 @MainActor
 enum ExportFeedback {
-    static func saved(_ url: URL) {
-        let alert = NSAlert()
-        alert.messageText = L10n.t("Saved", "已儲存")
-        alert.informativeText = url.path
-        alert.addButton(withTitle: L10n.t("Show in Finder", "在 Finder 中顯示"))
-        alert.addButton(withTitle: L10n.t("Done", "完成"))
-        NSApp.activate(ignoringOtherApps: true)
-        if alert.runModal() == .alertFirstButtonReturn {
-            NSWorkspace.shared.activateFileViewerSelecting([url])
-        }
+    static func saved(_ url: URL, title: String? = nil) {
+        GlassToast.shared.show(
+            symbol: "checkmark.circle.fill", title: title ?? L10n.t("Saved", "已儲存"),
+            message: url.lastPathComponent, tint: .green,
+            action: GlassToast.Action(title: L10n.t("Show", "顯示")) {
+                NSWorkspace.shared.activateFileViewerSelecting([url])
+            })
     }
 
     static func failed(_ error: Error) {

@@ -505,7 +505,7 @@ final class GraphicalTools: ObservableObject {
 
     fileprivate func apply(_ mode: CourseMode) {
         collapse()
-        teaching.courseModes.apply(mode)
+        teaching.courseModes.choose(mode)
         scheduleRefresh()
     }
 
@@ -521,8 +521,8 @@ final class GraphicalTools: ObservableObject {
     func refreshState() {
         var active: Set<ToolbarTool> = []
         if teaching.keystrokes.isActive { active.insert(.keystrokes) }
-        if teaching.spotlight.spotlightOn { active.insert(.spotlight) }
-        if teaching.captions.isRunning { active.insert(.captions) }
+        if teaching.spotlight.isShowing { active.insert(.spotlight) }
+        if teaching.captions.isShowing { active.insert(.captions) }
         if teaching.whiteboard.isVisible { active.insert(.whiteboard) }
         if recording { active.insert(.record) }
         if active != activeTools { activeTools = active }

@@ -121,7 +121,9 @@ final class KeystrokeController: NSObject, NSMenuItemValidation {
     /// The overlay's observable state, for the Settings pane.
     var observableModel: KeystrokeOverlayModel { model }
 
-    func update(_ change: (inout KeystrokeSettings) -> Void) {
+    /// Turning the display on also ends "Hide overlays", unless a course mode
+    /// does it: then `keepingHidden` leaves the screen as it is.
+    func update(keepingHidden: Bool = false, _ change: (inout KeystrokeSettings) -> Void) {
         let old = settings
         change(&settings)
         guard settings != old else { return }
@@ -131,9 +133,13 @@ final class KeystrokeController: NSObject, NSMenuItemValidation {
         publish()
         if old.enabled != settings.enabled {
             if settings.enabled {
-                hidden = false
-                didShowPermissionHint = false
-                activate(promptForPermission: true)
+                if hidden && keepingHidden {
+                    // Shown once the overlays come back.
+                } else {
+                    hidden = false
+                    didShowPermissionHint = false
+                    activate(promptForPermission: true)
+                }
             } else {
                 deactivate()
             }
@@ -539,9 +545,12 @@ final class KeystrokeController: NSObject, NSMenuItemValidation {
         update { $0.filter = $0.filter == .none ? .modifiers : .none }
     }
 
+    /// The teacher has agreed once to show everything typed.
+    static let everyKeyConfirmedKey = "keystrokes.everyKeyConfirmed"
+
     /// Asks before showing every key: typed text becomes visible to everyone
-    /// watching the screen.
-    static func confirmEveryKey() -> Bool {
+    /// watching the screen. `decline` names the other button.
+    static func confirmEveryKey(decline: String = L10n.t("Cancel", "取消")) -> Bool {
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = L10n.t("Show every key you type?", "要顯示你打的每個字嗎？")
@@ -550,9 +559,11 @@ final class KeystrokeController: NSObject, NSMenuItemValidation {
             "不只快捷鍵，你打的每個字都會出現在畫面和錄影上。分享螢幕時要輸入私人內容前，請先切回「只顯示快捷鍵」。"
         )
         alert.addButton(withTitle: L10n.t("Show Every Key", "顯示每個鍵"))
-        alert.addButton(withTitle: L10n.t("Cancel", "取消"))
+        alert.addButton(withTitle: decline)
         NSApp.activate(ignoringOtherApps: true)
-        return alert.runModal() == .alertFirstButtonReturn
+        guard alert.runModal() == .alertFirstButtonReturn else { return false }
+        UserDefaults.standard.set(true, forKey: everyKeyConfirmedKey)
+        return true
     }
 
     @objc private func toggleMouseEvents() {

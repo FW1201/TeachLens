@@ -490,6 +490,7 @@ final class VideoClipEditorController: NSObject, NSWindowDelegate, VideoTimeline
     }
 
     private func append(_ segment: ClipSegment) {
+        pushUndoSnapshot()
         segments.append(segment)
         joinTransitions.append(selectedTransition)
         joinKinds.append(.append)
@@ -875,6 +876,16 @@ final class VideoClipEditorController: NSObject, NSWindowDelegate, VideoTimeline
         abs(lhs.seconds - rhs.seconds) <= 1.0 / 600.0
     }
 
+    /// Every clip brings its own sound tracks, and many players only play the
+    /// first one. Returns the video as it is when mixing fails.
+    private static func withOneSoundTrack(_ video: URL) async -> URL {
+        guard await SoundMixdown.isNeeded(for: video) else { return video }
+        let mixed = FileManager.default.temporaryDirectory.appendingPathComponent("TeachLens-edit-\(UUID().uuidString).mp4")
+        guard await SoundMixdown.write(video, to: mixed) else { return video }
+        try? FileManager.default.removeItem(at: video)
+        return mixed
+    }
+
     private func export(completion: @escaping (URL?) -> Void) {
         let built = buildComposition()
         let range = CMTimeRange(
@@ -894,7 +905,7 @@ final class VideoClipEditorController: NSObject, NSWindowDelegate, VideoTimeline
         nonisolated(unsafe) let cb = completion
         session.exportAsynchronously {
             let ok = unsafeSession.status == .completed
-            Task { @MainActor in cb(ok ? out : nil) }
+            Task { @MainActor in cb(ok ? await Self.withOneSoundTrack(out) : nil) }
         }
     }
 }

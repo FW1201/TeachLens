@@ -30,6 +30,7 @@ public enum SelfTestRunner {
     /// The tests that wait for the system, run after `run()`.
     public static func runAsync() async throws {
         try await CaptureSelfTests.runAsync()
+        try await RecordingSelfTests.runAsync()
     }
 
     public static func run() throws {
@@ -40,6 +41,7 @@ public enum SelfTestRunner {
         try TimingSelfTests.run()
         try DrawingSelfTests.run()
         try CaptureSelfTests.run()
+        try RecordingSelfTests.run()
         try testViewportClampsZoom()
         try testViewportZoomAnimation()
         try testZoomAnimationTimingAndEndpoints()

@@ -126,9 +126,40 @@ final class CaptionController: NSObject, NSMenuItemValidation {
     private var lastShownAt: TimeInterval = 0
     private var sampleGeneration = 0
 
+    /// "Hide overlays" took the captions off the screen; they keep listening.
+    private(set) var hidden = false
+    /// Students can see the captions.
+    var isShowing: Bool { isRunning && !hidden }
+
     private(set) var transcript: [CaptionSegment] = []
-    private var recordingStart: TimeInterval?
-    private(set) var lastRecording: (start: TimeInterval, end: TimeInterval)?
+    /// The sentences that were exported or saved with a class record.
+    private var saved = IndexSet()
+
+    /// A recording, in system uptime, so it stays right when the transcript
+    /// starts over.
+    struct RecordedSpan: Equatable {
+        var start: TimeInterval
+        var end: TimeInterval = .infinity
+        var pauses: [ClosedRange<TimeInterval>] = []
+        var pausedAt: TimeInterval?
+
+        mutating func setPaused(_ paused: Bool, at time: TimeInterval) {
+            if paused {
+                if pausedAt == nil { pausedAt = time }
+            } else if let from = pausedAt {
+                pauses.append(from...max(from, time))
+                pausedAt = nil
+            }
+        }
+
+        mutating func finish(at time: TimeInterval) {
+            setPaused(false, at: time)
+            end = time
+        }
+    }
+
+    private var recording: RecordedSpan?
+    private(set) var lastRecording: RecordedSpan?
 
     var onHotkeyChange: (() -> Void)?
 
@@ -182,20 +213,41 @@ final class CaptionController: NSObject, NSMenuItemValidation {
 
     // MARK: Start / stop
 
+    /// The teacher's own switch: captions that are hidden come back.
     @objc func toggle() {
-        isRunning ? stop() : start()
+        if hidden {
+            setHidden(false)
+            if !isRunning { start() }
+        } else {
+            isRunning ? stop() : start()
+        }
     }
 
-    func setEnabled(_ on: Bool) {
-        if on != isRunning { on ? start() : stop() }
+    /// For course modes and classes. `explain` says whether a missing
+    /// permission may open a dialog.
+    func setEnabled(_ on: Bool, explain: Bool = true) {
+        if on != isRunning { on ? start(explain: explain) : stop() }
     }
 
-    func start() {
+    /// Takes the captions off the screen and back. The microphone stays on, so
+    /// the transcript has no gap.
+    func setHidden(_ value: Bool) {
+        guard value != hidden else { return }
+        hidden = value
+        if value {
+            panel?.orderOut(nil)
+        } else if isRunning {
+            ensurePanel()
+        }
+        if isRunning { TeachingState.changed() }
+    }
+
+    func start(explain: Bool = true) {
         guard !isRunning else { return }
         requestPermissions { [weak self] granted in
             guard let self else { return }
             guard granted else {
-                self.showPermissionAlert()
+                if explain { self.showPermissionAlert() }
                 return
             }
             self.beginSession()
@@ -288,6 +340,11 @@ final class CaptionController: NSObject, NSMenuItemValidation {
 
     /// Shows why captions didn't start, then leaves by itself.
     private func showProblem(_ message: String) {
+        guard !hidden else {
+            GlassToast.shared.show(symbol: "captions.bubble", title: L10n.t("Captions didn’t start", "字幕沒有啟動"),
+                                   message: message, tint: .orange, duration: 5)
+            return
+        }
         sampleGeneration += 1
         let generation = sampleGeneration
         speech = ""
@@ -323,18 +380,21 @@ final class CaptionController: NSObject, NSMenuItemValidation {
     }
 
     private func showPermissionAlert() {
+        // The page of what is missing; the microphone is needed first.
+        let microphone = AVCaptureDevice.authorizationStatus(for: .audio) != .authorized
+        let name = microphone ? L10n.t("Microphone", "麥克風") : L10n.t("Speech Recognition", "語音辨識")
         let alert = NSAlert()
-        alert.messageText = L10n.t("Allow Microphone and Speech Recognition for captions",
-                                   "字幕需要「麥克風」與「語音辨識」權限")
+        alert.messageText = L10n.t("Captions need \(name) access", "字幕需要「\(name)」權限")
         alert.informativeText = L10n.t(
-            "Turn on TeachLens in System Settings ▸ Privacy & Security ▸ Microphone and Speech Recognition, then try again.",
-            "請到「系統設定 ▸ 隱私權與安全性」的「麥克風」與「語音辨識」開啟 TeachLens，再重試一次。"
+            "Turn on TeachLens in System Settings ▸ Privacy & Security ▸ \(name), then try again.",
+            "請到「系統設定 ▸ 隱私權與安全性 ▸ \(name)」開啟 TeachLens，再重試一次。"
         )
         alert.addButton(withTitle: L10n.t("Open Settings…", "打開系統設定…"))
         alert.addButton(withTitle: L10n.t("Not Now", "稍後"))
         NSApp.activate(ignoringOtherApps: true)
         if alert.runModal() == .alertFirstButtonReturn,
-           let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_SpeechRecognition") {
+           let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?"
+               + (microphone ? "Privacy_Microphone" : "Privacy_SpeechRecognition")) {
             NSWorkspace.shared.open(url)
         }
     }
@@ -461,8 +521,13 @@ final class CaptionController: NSObject, NSMenuItemValidation {
     @discardableResult
     private func flushSentence(force: Bool) -> Bool {
         guard let segment = tracker.finishIfDue(at: Self.now() - sessionStart, force: force) else { return false }
-        transcript.append(segment)
+        add(segment)
         return true
+    }
+
+    func add(_ segment: CaptionSegment) {
+        transcript.append(segment)
+        if transcript.count == 1 { TeachingState.changed() }
     }
 
     /// Shows the last two lines of the sentence at the current text size.
@@ -483,19 +548,27 @@ final class CaptionController: NSObject, NSMenuItemValidation {
 
     /// True when captions were recognised during the last recording.
     var hasCaptionsForLastRecording: Bool {
-        guard let range = lastRecording else { return false }
-        return !CaptionFormatter.slice(transcript, from: range.start, to: range.end).isEmpty
+        lastRecording.map { !captions(in: $0, from: transcript).isEmpty } ?? false
     }
 
-    func recordingStateChanged(_ recording: Bool) {
-        let t = Self.now() - sessionStart
-        if recording {
-            if transcript.isEmpty && !isRunning { sessionStart = Self.now() }
-            recordingStart = max(0, Self.now() - sessionStart)
-        } else if let start = recordingStart {
-            lastRecording = (start, t)
-            recordingStart = nil
+    func recordingStateChanged(_ isRecording: Bool) {
+        if isRecording {
+            recording = RecordedSpan(start: Self.now())
+        } else if var span = recording {
+            span.finish(at: Self.now())
+            lastRecording = span
+            recording = nil
         }
+    }
+
+    func recordingPauseChanged(_ paused: Bool) {
+        recording?.setPaused(paused, at: Self.now())
+    }
+
+    /// What was said during a recording, timed like its video.
+    private func captions(in span: RecordedSpan, from segments: [CaptionSegment]) -> [CaptionSegment] {
+        CaptionFormatter.slice(segments, from: span.start - sessionStart, to: span.end - sessionStart,
+                               without: span.pauses.map { $0.lowerBound - sessionStart...$0.upperBound - sessionStart })
     }
 
     // MARK: Overlay
@@ -507,7 +580,7 @@ final class CaptionController: NSObject, NSMenuItemValidation {
         guard !isRunning else { return false }
         sampleGeneration += 1
         let generation = sampleGeneration
-        ensurePanel()
+        ensurePanel(evenIfHidden: true)
         model.status = nil
         speech = L10n.t("This is a sample caption. Live captions appear here while you speak.",
                             "這是字幕示範。開啟即時字幕後，你說的話會顯示在這裡。")
@@ -533,7 +606,7 @@ final class CaptionController: NSObject, NSMenuItemValidation {
         model.bottomPadding = max(150 + meeting, pillsAtBottom ? reach + 16 : 0)
     }
 
-    private func ensurePanel() {
+    private func ensurePanel(evenIfHidden: Bool = false) {
         if panel == nil {
             let panel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
             panel.isOpaque = false
@@ -550,7 +623,7 @@ final class CaptionController: NSObject, NSMenuItemValidation {
             self.panel = panel
         }
         placePanel()
-        panel?.orderFrontRegardless()
+        if !hidden || evenIfHidden { panel?.orderFrontRegardless() }
     }
 
     private func placePanel() {
@@ -561,20 +634,23 @@ final class CaptionController: NSObject, NSMenuItemValidation {
 
     // MARK: Export
 
-    private func export(_ format: String, segments: [CaptionSegment], name: String) {
+    /// False when nothing was written.
+    @discardableResult
+    private func export(_ format: String, segments: [CaptionSegment], name: String, saving indexes: IndexSet) -> Bool {
         guard !segments.isEmpty else {
             let alert = NSAlert()
             alert.messageText = L10n.t("No captions yet", "還沒有字幕內容")
             alert.informativeText = L10n.t("Turn on live captions and speak, then export again.",
                                            "請先開啟即時字幕並說話，再匯出。")
             alert.runModal()
-            return
+            return false
         }
+        let session = sessionCount
         let panel = NSSavePanel()
         panel.nameFieldStringValue = "\(name).\(format)"
         panel.allowedContentTypes = [UTType(filenameExtension: format) ?? .plainText]
         NSApp.activate(ignoringOtherApps: true)
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard panel.runModal() == .OK, let url = panel.url else { return false }
         let body: String
         switch format {
         case "srt": body = CaptionFormatter.srt(segments)
@@ -583,10 +659,19 @@ final class CaptionController: NSObject, NSMenuItemValidation {
         }
         do {
             try body.write(to: url, atomically: true, encoding: .utf8)
+            if session == sessionCount { saved.formUnion(indexes) }
             ExportFeedback.saved(url)
+            return true
         } catch {
             ExportFeedback.failed(error)
+            return false
         }
+    }
+
+    /// Sentences that would be gone after quitting, the one being spoken now
+    /// included.
+    func unsavedSentences() -> Int {
+        currentTranscript().indices.filter { !saved.contains($0) }.count
     }
 
     private func currentTranscript() -> [CaptionSegment] {
@@ -604,11 +689,24 @@ final class CaptionController: NSObject, NSMenuItemValidation {
         Mark(time: transcript.isEmpty && !isRunning ? 0 : Self.now() - sessionStart, session: sessionCount)
     }
 
+    /// A part of the transcript that can be saved on its own.
+    struct Excerpt {
+        let segments: [CaptionSegment]
+        fileprivate let indexes: IndexSet
+        fileprivate let session: Int
+    }
+
     /// Everything said since `mark`, timed from there. A transcript started or
     /// cleared since then belongs to it as a whole.
-    func transcript(since mark: Mark) -> [CaptionSegment] {
+    func transcript(since mark: Mark) -> Excerpt {
         let all = currentTranscript()
-        return mark.session == sessionCount ? CaptionFormatter.slice(all, from: mark.time) : all
+        let origin = mark.session == sessionCount ? mark.time : 0
+        return Excerpt(segments: CaptionFormatter.slice(all, from: origin),
+                       indexes: IndexSet(all.indices.filter { all[$0].end > origin }), session: sessionCount)
+    }
+
+    func markSaved(_ excerpt: Excerpt) {
+        if excerpt.session == sessionCount { saved.formUnion(excerpt.indexes) }
     }
 
     private static func dateStamp() -> String {
@@ -619,20 +717,53 @@ final class CaptionController: NSObject, NSMenuItemValidation {
         return f.string(from: Date())
     }
 
-    @objc func exportSRT() { export("srt", segments: currentTranscript(), name: "TeachLens Transcript \(Self.dateStamp())") }
-    @objc func exportVTT() { export("vtt", segments: currentTranscript(), name: "TeachLens Transcript \(Self.dateStamp())") }
-    @objc func exportTXT() { export("txt", segments: currentTranscript(), name: "TeachLens Transcript \(Self.dateStamp())") }
+    /// The whole transcript. False when it wasn't saved.
+    @discardableResult
+    func exportTranscript(_ format: String) -> Bool {
+        let all = currentTranscript()
+        return export(format, segments: all, name: "TeachLens Transcript \(Self.dateStamp())", saving: IndexSet(all.indices))
+    }
+
+    @objc func exportSRT() { exportTranscript("srt") }
+    @objc func exportVTT() { exportTranscript("vtt") }
+    @objc func exportTXT() { exportTranscript("txt") }
 
     @objc func exportLastRecording() {
-        guard let range = lastRecording else { return }
-        export("srt", segments: CaptionFormatter.slice(currentTranscript(), from: range.start, to: range.end),
-               name: "TeachLens Recording \(Self.dateStamp())")
+        guard let span = lastRecording else { return }
+        let all = currentTranscript(), end = span.end - sessionStart
+        export("srt", segments: captions(in: span, from: all), name: "TeachLens Recording \(Self.dateStamp())",
+               saving: IndexSet(all.indices.filter { all[$0].end > span.start - sessionStart && all[$0].start < end }))
     }
 
     @objc func clearTranscript() {
+        guard !transcript.isEmpty else { return }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = L10n.t("Clear the transcript?", "要清除逐字稿嗎？")
+        alert.informativeText = L10n.t(
+            "\(transcript.count) sentences will be deleted, with the captions for the last recording. This can’t be undone. Files you exported stay.",
+            "會刪除 \(transcript.count) 句，上一段錄影的字幕也會一起刪除，無法復原。已匯出的檔案不受影響。"
+        )
+        let clear = alert.addButton(withTitle: L10n.t("Clear", "清除"))
+        clear.hasDestructiveAction = true
+        clear.keyEquivalent = ""
+        alert.addButton(withTitle: L10n.t("Cancel", "取消")).keyEquivalent = "\r"
+        NSApp.activate(ignoringOtherApps: true)
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        eraseTranscript()
+    }
+
+    /// Starts the transcript over at zero. The sentence being spoken goes too:
+    /// its time belongs to the old transcript.
+    func eraseTranscript() {
         transcript = []
+        saved = IndexSet()
         lastRecording = nil
+        tracker.reset()
+        speech = ""
         sessionStart = Self.now()
+        startRequest()
+        TeachingState.changed()
     }
 
     @objc private func setLanguage(_ sender: NSMenuItem) {
@@ -671,7 +802,7 @@ final class CaptionController: NSObject, NSMenuItemValidation {
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         switch menuItem.action {
         case #selector(toggle):
-            menuItem.state = isRunning ? .on : .off
+            menuItem.state = isShowing ? .on : .off
         case #selector(setLanguage(_:)):
             menuItem.state = (menuItem.representedObject as? String) == settings.localeIdentifier ? .on : .off
         case #selector(togglePosition):

@@ -289,7 +289,7 @@ final class AppController: NSObject {
     }
 
     @objc func quit() {
-        hotkeyService.stop()
+        // The app delegate may ask first; the shortcuts keep working until then.
         NSApplication.shared.terminate(nil)
     }
 }

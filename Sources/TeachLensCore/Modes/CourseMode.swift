@@ -156,11 +156,19 @@ final class CourseModeController: NSObject, NSMenuItemValidation {
     }
 
     /// Hooks for features owned elsewhere.
-    var setCaptions: ((Bool) -> Void)?
+    /// The second value: whether to explain a missing permission in a dialog.
+    var setCaptions: ((Bool, Bool) -> Void)?
     var captionsEnabled: (() -> Bool)?
     var startBreakTimer: (() -> Void)?
     var setToolbar: ((Bool) -> Void)?
     var toolbarVisible: (() -> Bool)?
+    /// "Hide overlays" is on: a mode is set up, but nothing appears yet.
+    var overlaysHidden: (() -> Bool)?
+    /// Asks before a mode shows everything the teacher types; replaced in tests.
+    var confirmEveryKey: () -> Bool = {
+        UserDefaults.standard.bool(forKey: KeystrokeController.everyKeyConfirmedKey)
+            || KeystrokeController.confirmEveryKey(decline: L10n.t("Shortcuts Only", "只顯示快捷鍵"))
+    }
 
     init(keystrokes: KeystrokeController, spotlight: SpotlightController, store: CourseModeStore = CourseModeStore()) {
         self.store = store
@@ -213,9 +221,22 @@ final class CourseModeController: NSObject, NSMenuItemValidation {
         restorePoint = nil
     }
 
+    /// The teacher picked this mode. The first one that shows every key asks
+    /// first; "Shortcuts Only" uses the mode without that.
+    func choose(_ mode: CourseMode, showToast: Bool = true) {
+        apply(confirmed(mode), showToast: showToast)
+    }
+
+    private func confirmed(_ mode: CourseMode) -> CourseMode {
+        guard mode.keystrokes, mode.keystrokeFilter == .none,
+              !(keystrokes.settings.enabled && keystrokes.settings.filter == .none), !confirmEveryKey() else { return mode }
+        var quieter = mode
+        quieter.keystrokeFilter = .modifiers
+        return quieter
+    }
+
     func apply(_ mode: CourseMode, showToast: Bool = true) {
-        keystrokes.setHidden(false)
-        keystrokes.update {
+        keystrokes.update(keepingHidden: true) {
             $0.enabled = mode.keystrokes
             $0.filter = mode.keystrokeFilter
             $0.showHistory = mode.keystrokeHistory
@@ -226,7 +247,7 @@ final class CourseModeController: NSObject, NSMenuItemValidation {
         if let showToolbar = mode.showToolbar { setToolbar?(showToolbar) }
         spotlight.setSpotlight(mode.spotlight)
         spotlight.update { $0.highlightEnabled = mode.cursorHighlight }
-        setCaptions?(mode.captions)
+        setCaptions?(mode.captions, showToast)
         if mode.startBreakTimer {
             startBreakTimer?()
         }
@@ -299,7 +320,7 @@ final class CourseModeController: NSObject, NSMenuItemValidation {
     @objc private func applyFromMenu(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? String,
               let mode = allModes.first(where: { $0.id == id }) else { return }
-        apply(mode)
+        choose(mode)
     }
 
     @objc func saveCurrent() {
@@ -385,6 +406,8 @@ final class CourseModeController: NSObject, NSMenuItemValidation {
 
     private func showToast(_ mode: CourseMode) {
         GlassToast.shared.show(symbol: mode.symbol, title: mode.name,
-                               message: L10n.t("Course mode applied", "已套用課程模式"))
+                               message: overlaysHidden?() == true
+                                   ? L10n.t("Applied. Overlays are still hidden.", "已套用。畫面提示仍在隱藏中。")
+                                   : L10n.t("Course mode applied", "已套用課程模式"))
     }
 }

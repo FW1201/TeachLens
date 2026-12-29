@@ -156,13 +156,16 @@ struct KeystrokeSettings: Codable, Equatable, Sendable {
     }
 
     /// How far from its edge the HUD reaches (edge distance plus the newest
-    /// pill, the Windows line and any history), so captions can keep clear.
+    /// pill, its Windows line and caption, and any history), so captions can
+    /// keep clear.
     var occupiedHeight: Double {
         guard enabled else { return 0 }
         let s = min(max(scale, 0.5), 3)
-        var height = margin + meetingInset + 60 * s
-        if windowsEquivalent { height += 34 * s }
-        if showHistory { height += Double(max(0, maxHistory - 1)) * 58 * s }
+        // A pill, and the Windows line under it.
+        let pill = (windowsEquivalent ? 60 + 34 : 60) * s
+        var height = margin + meetingInset + pill
+        if customShortcuts.contains(where: { !$0.label.trimmingCharacters(in: .whitespaces).isEmpty }) { height += 36 * s }
+        if showHistory { height += Double(max(0, maxHistory - 1)) * (pill + 8 * s) }
         return height
     }
 
