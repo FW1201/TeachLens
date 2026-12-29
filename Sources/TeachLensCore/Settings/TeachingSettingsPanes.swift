@@ -4,8 +4,12 @@ import SwiftUI
 /// Settings ▸ 字幕 / Captions.
 struct CaptionSettingsPane: View {
     let controller: CaptionController
+    let loadAppSettings: () -> AppSettings
     @State private var draft = CaptionSettings()
     @State private var running = false
+    @State private var hasTranscript = false
+    @State private var onThisMac = true
+    @State private var hasRecording = false
     @State private var didLoad = false
     @StateObject private var recorder = ShortcutRecorder()
 
@@ -16,6 +20,12 @@ struct CaptionSettingsPane: View {
                 Picker(L10n.t("Language", "語言"), selection: $draft.localeIdentifier) {
                     ForEach(CaptionSettings.languages, id: \.id) { Text($0.title).tag($0.id) }
                 }
+                Text(onThisMac
+                     ? L10n.t("This language is recognized on this Mac; your voice stays here.",
+                              "這個語言在這台 Mac 上辨識，聲音不會送出去。")
+                     : L10n.t("This language needs Apple’s servers: while captions are on, your voice is sent to Apple.",
+                              "這個語言要用 Apple 的伺服器辨識，字幕開啟時，你的聲音會送到 Apple。"))
+                    .font(.caption).foregroundStyle(.secondary)
                 LabeledContent(L10n.t("Text size", "字級")) {
                     HStack {
                         Slider(value: $draft.fontSize, in: 16...72, step: 2).frame(width: 180)
@@ -28,17 +38,18 @@ struct CaptionSettingsPane: View {
                 }
                 .pickerStyle(.segmented)
                 LabeledContent(L10n.t("Shortcut", "快捷鍵")) {
-                    Button(recorder.isRecording ? L10n.t("Press a shortcut…", "請按快捷鍵…")
-                           : HotkeyConflicts.displayString(keyCode: draft.toggleKeyCode, modifiers: draft.toggleModifiers)) {
-                        if recorder.isRecording {
-                            recorder.stop()
-                        } else {
-                            recorder.start { draft.toggleKeyCode = $0; draft.toggleModifiers = $1 }
-                        }
-                    }
+                    ShortcutButton(recorder: recorder, keyCode: $draft.toggleKeyCode, modifiers: $draft.toggleModifiers)
                 }
-                Text(L10n.t("Recognition runs on this Mac when the language supports it. Check names and terms before publishing.",
-                            "支援的語言會在這台 Mac 上辨識。發佈前請校對人名與專有名詞。"))
+                if let conflict = HotkeyConflicts.conflict(
+                    keyCode: draft.toggleKeyCode,
+                    modifiers: draft.toggleModifiers,
+                    app: loadAppSettings(),
+                    ignoring: "Live Captions"
+                ) {
+                    Label(L10n.t("Also used by \(ShortcutCard.title(for: conflict)). Pick another shortcut.", "已被「\(ShortcutCard.title(for: conflict))」使用，請換一組。"), systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                }
+                Text(L10n.t("Check names and terms before publishing a transcript.", "逐字稿發佈前，請校對人名與專有名詞。"))
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section(L10n.t("Transcript", "逐字稿")) {
@@ -48,6 +59,7 @@ struct CaptionSettingsPane: View {
                     Button { controller.exportTXT() } label: { Label(".txt", systemImage: "doc.plaintext") }
                     Spacer()
                     Button(role: .destructive) { controller.clearTranscript() } label: { Label(L10n.t("Clear", "清除"), systemImage: "trash") }
+                        .disabled(!hasTranscript)
                 }
                 Button {
                     controller.exportLastRecording()
@@ -55,7 +67,7 @@ struct CaptionSettingsPane: View {
                     Label(L10n.t("Export captions for the last recording (.srt)", "匯出上一段錄影的字幕（.srt）"),
                           systemImage: "record.circle")
                 }
-                .disabled(controller.lastRecording == nil)
+                .disabled(!hasRecording)
                 Text(L10n.t("You choose where each file is saved; TeachLens then offers to show it in Finder.",
                             "每次匯出都會讓你選擇存放位置，存好後可直接在 Finder 中顯示。"))
                     .font(.caption).foregroundStyle(.secondary)
@@ -64,33 +76,50 @@ struct CaptionSettingsPane: View {
         .formStyle(.grouped)
         .scrollContentBackground(.hidden)
         .onAppear {
-            if !didLoad {
-                draft = controller.settings
-                running = controller.isRunning
-                didLoad = true
-            }
+            follow()
+            onThisMac = CaptionController.recognizesOnThisMac(draft.localeIdentifier)
+            didLoad = true
         }
         .onDisappear { recorder.stop() }
+        .onReceive(NotificationCenter.default.publisher(for: TeachingState.didChange)) { _ in follow() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in follow() }
+        .onChange(of: draft.localeIdentifier) { _, id in onThisMac = CaptionController.recognizesOnThisMac(id) }
         .onChange(of: draft) { _, value in
-            guard didLoad else { return }
+            guard didLoad, value != controller.settings else { return }
             controller.update { $0 = value }
+            follow()
         }
         .onChange(of: running) { _, value in
-            guard didLoad else { return }
-            controller.setEnabled(value)
+            guard didLoad, value != controller.isShowing else { return }
+            controller.toggle()
+            // Without a permission the captions stay off, and so does the switch.
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                follow()
+            }
         }
+    }
+
+    /// Captions also change from the menu, a shortcut or a course mode; an old
+    /// copy here must never overwrite that.
+    private func follow() {
+        if draft != controller.settings { draft = controller.settings }
+        if running != controller.isShowing { running = controller.isShowing }
+        if hasTranscript == controller.transcript.isEmpty { hasTranscript = !controller.transcript.isEmpty }
+        if hasRecording != (controller.lastRecording != nil) { hasRecording = controller.lastRecording != nil }
     }
 }
 
 /// Settings ▸ 課程模式 / Course Modes.
 struct CourseModeSettingsPane: View {
     let controller: CourseModeController
-    @State private var refresh = 0
+    @State private var modes: [CourseMode] = []
+    @State private var current: String?
 
     var body: some View {
         Form {
             Section(L10n.t("Modes", "模式")) {
-                ForEach(controller.allModes) { mode in
+                ForEach(modes) { mode in
                     HStack {
                         Image(systemName: mode.symbol).frame(width: 22)
                         VStack(alignment: .leading, spacing: 1) {
@@ -98,27 +127,26 @@ struct CourseModeSettingsPane: View {
                             Text(summary(mode)).font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer()
-                        if mode.id == controller.currentModeID {
+                        if mode.id == current {
                             Text(L10n.t("In use", "使用中")).font(.caption).foregroundStyle(.green)
                         }
                         Button {
-                            controller.apply(mode)
-                            refresh += 1
+                            controller.choose(mode)
                         } label: {
                             Label(L10n.t("Apply", "套用"), systemImage: "checkmark.circle")
                         }
                     }
                 }
             }
-            .id(refresh)
             Section {
                 HStack {
-                    Button { controller.saveCurrent(); refresh += 1 } label: { Label(L10n.t("Save current setup…", "存成新模式…"), systemImage: "plus.square.on.square") }
-                    Button { controller.importModes(); refresh += 1 } label: { Label(L10n.t("Import…", "匯入…"), systemImage: "square.and.arrow.down") }
+                    Button { controller.saveCurrent() } label: { Label(L10n.t("Save as mode…", "存成新模式…"), systemImage: "plus.square.on.square") }
+                    Button { controller.importModes() } label: { Label(L10n.t("Import…", "匯入…"), systemImage: "square.and.arrow.down") }
                     Button { controller.exportModes() } label: { Label(L10n.t("Export…", "匯出…"), systemImage: "square.and.arrow.up") }
+                        .disabled(!hasCustomModes)
                     Spacer()
-                    Button(role: .destructive) { controller.removeCustomModes(); refresh += 1 } label: { Label(L10n.t("Remove custom", "移除自訂"), systemImage: "trash") }
-                        .disabled(controller.customModes.isEmpty)
+                    Button(role: .destructive) { controller.removeCustomModes() } label: { Label(L10n.t("Remove…", "移除自訂…"), systemImage: "trash") }
+                        .disabled(!hasCustomModes)
                 }
                 Text(L10n.t("Restoring a mode at launch never turns on the microphone or the break timer.",
                             "重開 TeachLens 時會回到上次的模式，但不會自動開麥克風或計時器。"))
@@ -127,6 +155,16 @@ struct CourseModeSettingsPane: View {
         }
         .formStyle(.grouped)
         .scrollContentBackground(.hidden)
+        .onAppear(perform: follow)
+        .onReceive(NotificationCenter.default.publisher(for: TeachingState.didChange)) { _ in follow() }
+    }
+
+    private var hasCustomModes: Bool { modes.contains { !$0.isBuiltIn } }
+
+    /// Modes are also chosen and saved from the menu and the toolbar.
+    private func follow() {
+        if modes != controller.allModes { modes = controller.allModes }
+        if current != controller.currentModeID { current = controller.currentModeID }
     }
 
     private func summary(_ mode: CourseMode) -> String {
@@ -145,11 +183,12 @@ struct CourseModeSettingsPane: View {
 /// Settings ▸ 白板 / Whiteboard.
 struct WhiteboardSettingsPane: View {
     let controller: WhiteboardController
+    let model: ToolSettingsModel
 
     var body: some View {
         Form {
             Section {
-                LabeledContent(L10n.t("Shortcut", "快捷鍵"), value: "⌃⇧W")
+                HotKeyRow(model: model, title: L10n.t("Shortcut", "快捷鍵"), hotKey: .whiteboard)
                 LabeledContent(L10n.t("Pages", "頁數"), value: "\(controller.pageCount)")
                 Button { controller.show() } label: { Label(L10n.t("Open whiteboard", "打開白板"), systemImage: "rectangle.and.pencil.and.ellipsis") }
             }
@@ -164,8 +203,8 @@ struct WhiteboardSettingsPane: View {
                     }
                     .buttonStyle(.link)
                 }
-                Text(L10n.t("Keys in the whiteboard: P pen · H highlighter · E eraser · ← → pages · ⌘Z undo.",
-                            "白板中的按鍵：P 畫筆 · H 螢光筆 · E 橡皮擦 · ← → 換頁 · ⌘Z 復原。"))
+                Text(L10n.t("Keys in the whiteboard: P pen · H highlighter · L laser · E eraser · V move · A arrow · O ellipse · T text · ← → pages · ⌘Z undo · ⇧⌘Z redo · ⌘V paste a picture or text.",
+                            "白板中的按鍵：P 畫筆 · H 螢光筆 · L 雷射筆 · E 橡皮擦 · V 移動 · A 箭頭 · O 圓形 · T 文字 · ← → 換頁 · ⌘Z 復原 · ⇧⌘Z 重做 · ⌘V 貼上圖片或文字。"))
                     .font(.caption).foregroundStyle(.secondary)
             }
         }

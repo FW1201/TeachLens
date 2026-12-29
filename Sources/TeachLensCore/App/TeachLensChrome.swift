@@ -20,6 +20,13 @@ enum TeachLensChrome {
     @MainActor static var reduceMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 }
 
+/// Hosts SwiftUI controls that act on the first click even while another app
+/// is in front. Without this, macOS spends that click on focusing the window,
+/// so floating buttons seem to need two.
+final class FirstClickHostingView<Content: View>: NSHostingView<Content> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
 /// Scales the chrome icon buttons (the floating toolbar's Small / Medium /
 /// Large setting). 1 is the standard 30 × 28 button.
 private struct ChromeIconScaleKey: EnvironmentKey {
@@ -81,6 +88,24 @@ extension View {
             .buttonStyle(ChromeIconButtonStyle())
             .menuIndicator(.hidden)
             .fixedSize()
+    }
+
+    /// Dark Liquid Glass for the white text students read (keystrokes, captions).
+    /// A tint alone leaves the glass almost white over a white slide, so the
+    /// dark part is a layer of its own (measured over white: 1.3:1 before, 5:1 now).
+    @ViewBuilder
+    func darkGlass<S: Shape>(_ shape: S) -> some View {
+        #if compiler(>=6.2)
+        if #available(macOS 26.0, *) {
+            background(shape.fill(Color.black.opacity(0.5)))
+                .glassEffect(.regular, in: shape)
+                .environment(\.colorScheme, .dark)
+        } else {
+            background(shape.fill(Color.black.opacity(0.75)))
+        }
+        #else
+        background(shape.fill(Color.black.opacity(0.75)))
+        #endif
     }
 
     /// The floating surface behind a row or column of icon buttons.
@@ -159,5 +184,27 @@ struct ChromeDivider: View {
             .fill(Color.primary.opacity(0.14))
             .frame(width: vertical ? 1 : 22, height: vertical ? 18 : 1)
             .padding(vertical ? .horizontal : .vertical, 3)
+    }
+}
+
+/// A menu entry with the system's own checkmark. Drawing one as the icon stopped
+/// working in macOS 27, which hides the icons in menus.
+struct MenuChoice: View {
+    let title: String
+    let symbol: String?
+    let isOn: Bool
+    let choose: () -> Void
+
+    init(_ title: String, _ symbol: String? = nil, isOn: Bool, choose: @escaping () -> Void) {
+        self.title = title
+        self.symbol = symbol
+        self.isOn = isOn
+        self.choose = choose
+    }
+
+    var body: some View {
+        Toggle(isOn: Binding(get: { isOn }, set: { _ in choose() })) {
+            if let symbol { Label(title, systemImage: symbol) } else { Text(title) }
+        }
     }
 }

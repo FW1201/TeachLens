@@ -4,6 +4,7 @@ import SwiftUI
 /// Each global shortcut set in the tool panes.
 enum ToolHotKey: CaseIterable, Sendable {
     case zoom, live, draw, breakTimer, snip, snipOcr, record, panorama, demoMirror
+    case whiteboard, countdown, hideOverlays, liveInk, pauseRecord, classSession
     #if !TEACHLENS_APP_STORE
     case demoType
     #endif
@@ -21,6 +22,12 @@ enum ToolHotKey: CaseIterable, Sendable {
         case .record: return ["Record Screen", "Record Region"]
         case .panorama: return ["Panorama", "Panorama to File"]
         case .demoMirror: return ["DemoMirror", "DemoMirror Region", "DemoMirror Window"]
+        case .whiteboard: return ["Whiteboard"]
+        case .countdown: return ["Class Countdown"]
+        case .hideOverlays: return ["Hide Overlays"]
+        case .liveInk: return ["Live Drawing"]
+        case .pauseRecord: return ["Pause Recording"]
+        case .classSession: return ["Class"]
         #if !TEACHLENS_APP_STORE
         case .demoType: return ["DemoType", "DemoType Reset"]
         #endif
@@ -30,7 +37,7 @@ enum ToolHotKey: CaseIterable, Sendable {
     /// Shortcuts that may be switched off (key code 0).
     var isOptional: Bool {
         switch self {
-        case .snipOcr: return true
+        case .snipOcr, .whiteboard, .countdown, .hideOverlays, .liveInk, .pauseRecord, .classSession: return true
         #if !TEACHLENS_APP_STORE
         case .demoType: return true
         #endif
@@ -66,8 +73,6 @@ final class ToolSettingsModel: NSObject, ObservableObject {
     private let store: SettingsStore
     private let access: UserSelectedResourceAccess
     private let onHotKeyChange: () -> Void
-    private let onSuspendHotkeys: () -> Void
-    private let onResumeHotkeys: () -> Void
     let requestMicrophone: () -> Void
     let requestSpeechRecognition: () -> Void
     let requestCamera: () -> Void
@@ -89,16 +94,13 @@ final class ToolSettingsModel: NSObject, ObservableObject {
     }
 
     init(store: SettingsStore, access: UserSelectedResourceAccess,
-         onHotKeyChange: @escaping () -> Void, onSuspendHotkeys: @escaping () -> Void,
-         onResumeHotkeys: @escaping () -> Void, requestMicrophone: @escaping () -> Void,
+         onHotKeyChange: @escaping () -> Void, requestMicrophone: @escaping () -> Void,
          requestSpeechRecognition: @escaping () -> Void, requestCamera: @escaping () -> Void,
          openTrimEditor: @escaping () -> Void) {
         self.store = store
         self.access = access
         self.settings = store.load()
         self.onHotKeyChange = onHotKeyChange
-        self.onSuspendHotkeys = onSuspendHotkeys
-        self.onResumeHotkeys = onResumeHotkeys
         self.requestMicrophone = requestMicrophone
         self.requestSpeechRecognition = requestSpeechRecognition
         self.requestCamera = requestCamera
@@ -153,6 +155,12 @@ final class ToolSettingsModel: NSObject, ObservableObject {
         case .record: return (settings.recordHotKeyCode, settings.recordHotKeyModifiers)
         case .panorama: return (settings.panoramaHotKeyCode, settings.panoramaHotKeyModifiers)
         case .demoMirror: return (settings.demoMirrorHotKeyCode, settings.demoMirrorHotKeyModifiers)
+        case .whiteboard: return (settings.whiteboardHotKeyCode, settings.whiteboardHotKeyModifiers)
+        case .countdown: return (settings.countdownHotKeyCode, settings.countdownHotKeyModifiers)
+        case .hideOverlays: return (settings.hideOverlaysHotKeyCode, settings.hideOverlaysHotKeyModifiers)
+        case .liveInk: return (settings.liveInkHotKeyCode, settings.liveInkHotKeyModifiers)
+        case .pauseRecord: return (settings.pauseRecordHotKeyCode, settings.pauseRecordHotKeyModifiers)
+        case .classSession: return (settings.classSessionHotKeyCode, settings.classSessionHotKeyModifiers)
         #if !TEACHLENS_APP_STORE
         case .demoType: return (settings.demoTypeHotKeyCode, settings.demoTypeHotKeyModifiers)
         #endif
@@ -171,6 +179,12 @@ final class ToolSettingsModel: NSObject, ObservableObject {
             case .record: settings.recordHotKeyCode = code; settings.recordHotKeyModifiers = modifiers
             case .panorama: settings.panoramaHotKeyCode = code; settings.panoramaHotKeyModifiers = modifiers
             case .demoMirror: settings.demoMirrorHotKeyCode = code; settings.demoMirrorHotKeyModifiers = modifiers
+            case .whiteboard: settings.whiteboardHotKeyCode = code; settings.whiteboardHotKeyModifiers = modifiers
+            case .countdown: settings.countdownHotKeyCode = code; settings.countdownHotKeyModifiers = modifiers
+            case .hideOverlays: settings.hideOverlaysHotKeyCode = code; settings.hideOverlaysHotKeyModifiers = modifiers
+            case .liveInk: settings.liveInkHotKeyCode = code; settings.liveInkHotKeyModifiers = modifiers
+            case .pauseRecord: settings.pauseRecordHotKeyCode = code; settings.pauseRecordHotKeyModifiers = modifiers
+            case .classSession: settings.classSessionHotKeyCode = code; settings.classSessionHotKeyModifiers = modifiers
             #if !TEACHLENS_APP_STORE
             case .demoType: settings.demoTypeHotKeyCode = code; settings.demoTypeHotKeyModifiers = modifiers
             #endif
@@ -192,10 +206,8 @@ final class ToolSettingsModel: NSObject, ObservableObject {
             return
         }
         conflict = nil
+        ShortcutCapture.begin { [weak self] in self?.finishRecording() }
         recording = hotKey
-        // Suspend the global hotkeys only while capturing, so the pressed keys
-        // are recorded instead of triggering their action (issue #22).
-        onSuspendHotkeys()
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { [weak self] event in
             // Only Sendable values cross into the main-actor call; the event
             // itself is returned (passed on) or swallowed out here.
@@ -246,9 +258,10 @@ final class ToolSettingsModel: NSObject, ObservableObject {
     func finishRecording() {
         if let monitor { NSEvent.removeMonitor(monitor) }
         monitor = nil
+        conflict = nil
         if recording != nil {
             recording = nil
-            onResumeHotkeys()
+            ShortcutCapture.end()
         }
     }
 
@@ -298,7 +311,7 @@ final class ToolSettingsModel: NSObject, ObservableObject {
             panel.title = L10n.t("TeachLens: Choose Snip Folder", "TeachLens：選擇截圖資料夾")
         case .demoType:
             panel.canChooseDirectories = false
-            panel.title = L10n.t("TeachLens: Specify DemoType File", "TeachLens：選擇 DemoType 檔案")
+            panel.title = L10n.t("TeachLens: Choose the Auto Typing File", "TeachLens：選擇自動打字的檔案")
         }
         guard panel.runModal() == .OK, let url = panel.url else { return }
         switch choice {
@@ -378,12 +391,12 @@ private struct ToolPane<Content: View>: View {
         }
         .formStyle(.grouped)
         .scrollContentBackground(.hidden)
-        .frame(width: 540, height: 460)
+        .settingsPaneFrame()
     }
 }
 
 /// "Shortcut  [⌨ ⌃1]" with recording state and any clash message.
-private struct HotKeyRow: View {
+struct HotKeyRow: View {
     @ObservedObject var model: ToolSettingsModel
     let title: String
     let hotKey: ToolHotKey
@@ -423,7 +436,7 @@ private struct PathRow: View {
     var body: some View {
         LabeledContent(title) {
             HStack(spacing: 8) {
-                Text(path.isEmpty ? L10n.t("No file selected", "尚未選擇檔案") : (path as NSString).lastPathComponent)
+                Text(path.isEmpty ? L10n.t("No file selected", "尚未選擇檔案") : FileManager.default.displayName(atPath: (path as NSString).expandingTildeInPath))
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .foregroundStyle(.secondary)
@@ -454,6 +467,11 @@ struct GeneralToolPane: View {
                 } label: {
                     Label(L10n.t("Language", "語言"), systemImage: "globe")
                 }
+                HotKeyRow(model: model, title: L10n.t("Start or end class", "開始上課／下課"), hotKey: .classSession)
+                HotKeyRow(model: model, title: L10n.t("Hide everything students see", "隱藏所有畫面提示"), hotKey: .hideOverlays)
+                Text(L10n.t("Hides keystrokes, spotlight and captions. A class countdown, QR code, whiteboard or live drawing stays on screen.",
+                            "會隱藏按鍵顯示、聚光燈和字幕；課堂倒數、QR 碼、白板與即時標註仍會留在畫面上。"))
+                    .font(.caption).foregroundStyle(.secondary)
             }
             Section(L10n.t("About", "關於")) {
                 LabeledContent(L10n.t("Version", "版本"), value: "\(AppInfo.version) (\(AppInfo.commit))")
@@ -489,8 +507,8 @@ struct LiveZoomToolPane: View {
     @ObservedObject var model: ToolSettingsModel
 
     var body: some View {
-        ToolPane(help: L10n.t("Magnifies the live screen so motion stays visible while zoomed.",
-                              "放大即時畫面，放大時動態內容仍持續更新。")) {
+        ToolPane(help: L10n.t("Magnifies the live screen so motion stays visible. To leave, press the shortcut again or zoom all the way out.",
+                              "放大即時畫面，動態內容持續更新。再按一次快捷鍵，或縮小到原尺寸，就會離開。")) {
             Section {
                 HotKeyRow(model: model, title: L10n.t("Live zoom shortcut", "即時放大快捷鍵"), hotKey: .live)
             }
@@ -500,21 +518,27 @@ struct LiveZoomToolPane: View {
 
 struct DrawToolPane: View {
     @ObservedObject var model: ToolSettingsModel
+    @AppStorage(PenPalette.preference) private var showsPalette = true
 
     var body: some View {
         ToolPane(help: L10n.t("Left-click to draw, right-click to stop; ⌘Z undoes, E erases all.",
                               "左鍵開始畫，右鍵結束；⌘Z 復原，E 全部清除。")) {
             Section {
                 HotKeyRow(model: model, title: L10n.t("Draw without zoom", "不放大直接畫"), hotKey: .draw)
+                HotKeyRow(model: model, title: L10n.t("Draw on live screen", "即時標註"), hotKey: .liveInk)
+                Text(L10n.t("Drawing freezes the screen. On the live screen, videos keep playing, and the laser pointer lets you click as usual.",
+                            "「畫筆」會凍結畫面。「即時標註」時影片照常播放，用雷射筆還可以照常點按。"))
+                    .font(.caption).foregroundStyle(.secondary)
+                Toggle(L10n.t("Show the pen palette while drawing", "畫圖時顯示畫筆工具盤"), isOn: $showsPalette)
             }
             Section(L10n.t("While drawing", "畫筆操作")) {
                 tip("lineweight", L10n.t("Pen width", "筆寬"), L10n.t("Mouse wheel, [ and ], or Shift+↑/↓", "滑鼠滾輪、[ ]，或 Shift+↑／↓"))
                 tip("paintpalette", L10n.t("Colors", "顏色"), L10n.t("R G B O Y P W K", "R G B O Y P W K：紅綠藍橘黃粉白黑"))
-                tip("highlighter", L10n.t("Highlighter", "螢光筆"), L10n.t("Shift + a colour key", "Shift＋顏色鍵"))
+                tip("highlighter", L10n.t("Highlighter", "螢光筆"), L10n.t("Shift + a color key", "Shift＋顏色鍵"))
                 tip("square.on.circle", L10n.t("Shapes", "圖形"),
                     L10n.t("Shift: line · Control: box · Tab: ellipse · Shift+Control: arrow",
                            "Shift 直線 · Control 矩形 · Tab 橢圓 · Shift+Control 箭頭"))
-                tip("rectangle.inset.filled", L10n.t("Board", "板面"), L10n.t("Ctrl+W white / Ctrl+K black", "Ctrl+W 白板／Ctrl+K 黑板"))
+                tip("rectangle.inset.filled", L10n.t("Board", "板面"), L10n.t("Control+W: white · Control+K: black", "Control+W 白板 · Control+K 黑板"))
             }
         }
     }
@@ -540,8 +564,11 @@ struct TypeToolPane: View {
                 }
                 let preview = SettingsWindowController.fontSamplePreviewFont(name: model.settings.typingFontName,
                                                                             size: model.settings.typingFontSize)
-                Text(L10n.t("Sample — \(preview.displayName ?? preview.fontName) \(Int(model.settings.typingFontSize))pt",
-                            "範例 — \(preview.displayName ?? preview.fontName) \(Int(model.settings.typingFontSize))pt"))
+                // The system font's own name starts with a dot and means nothing.
+                let name = preview.familyName?.hasPrefix(".") != false
+                    ? L10n.t("System Font", "系統字體") : preview.displayName ?? preview.fontName
+                Text(L10n.t("Sample — \(name) \(Int(model.settings.typingFontSize)) pt",
+                            "範例 — \(name) \(Int(model.settings.typingFontSize)) pt"))
                     .font(Font(preview as CTFont))
                     .lineLimit(1)
             }
@@ -583,6 +610,7 @@ struct DemoTypeToolPane: View {
 
 struct BreakToolPane: View {
     @ObservedObject var model: ToolSettingsModel
+    @AppStorage(CountdownSize.key) private var countdownSize = CountdownSize.small
 
     private static var positions: [String] {
         [
@@ -607,6 +635,19 @@ struct BreakToolPane: View {
                 }
                 Toggle(L10n.t("Show time elapsed after it ends", "時間到後顯示已超過的時間"),
                        isOn: model.binding(\.breakShowExpiredTime))
+            }
+            Section(L10n.t("Class countdown (in the corner)", "課堂倒數（角落小計時器）")) {
+                HotKeyRow(model: model, title: L10n.t("Shortcut", "快捷鍵"), hotKey: .countdown)
+                Picker(selection: Binding(get: { countdownSize },
+                                          set: { countdownSize = $0; ClassCountdown.shared.setSize($0) })) {
+                    ForEach(CountdownSize.allCases) { Text($0.title).tag($0) }
+                } label: {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(L10n.t("Size", "大小"))
+                        Text(L10n.t("Drag the countdown to move it.", "直接拖曳倒數就能換位置。"))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
             }
             Section(L10n.t("Look", "外觀")) {
                 colorPicker(L10n.t("Timer color", "計時器顏色"), \.breakTextColorRGB)
@@ -649,15 +690,27 @@ struct SnipToolPane: View {
     @ObservedObject var model: ToolSettingsModel
 
     var body: some View {
-        ToolPane(help: L10n.t("Drag a region to copy it; hold Shift to save a PNG. The OCR shortcut copies the text instead.",
-                              "拖曳範圍即複製；加 Shift 存成 PNG。文字辨識快捷鍵會改為複製文字。")) {
+        ToolPane(help: L10n.t("Drag a region, click a window, or press Return for the full screen. Hold Shift to save a PNG.",
+                              "拖曳框選、點一下選視窗，或按 Return 擷取全螢幕；加 Shift 存成 PNG。")) {
             Section {
                 HotKeyRow(model: model, title: L10n.t("Snip shortcut", "截圖快捷鍵"), hotKey: .snip)
                 HotKeyRow(model: model, title: L10n.t("Text recognition", "文字辨識快捷鍵"), hotKey: .snipOcr)
+                Toggle(isOn: Binding(get: { OcrService.joinsLines }, set: { OcrService.joinsLines = $0; model.objectWillChange.send() })) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(L10n.t("Join recognized lines into paragraphs", "辨識後把斷行合併成段落"))
+                        Text(L10n.t("Text recognition also reads QR codes.", "文字辨識也會讀取 QR 碼。"))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
             }
             Section {
-                Toggle(L10n.t("Dictate a note during clipboard snips", "截圖到剪貼簿時可以口述"),
-                       isOn: model.binding(\.snipDictationEnabled) { on in if on { model.requestSpeechRecognition() } })
+                Toggle(isOn: model.binding(\.snipDictationEnabled) { on in if on { model.requestSpeechRecognition() } }) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(L10n.t("Dictate a note during clipboard snips", "截圖到剪貼簿時可以口述"))
+                        Text(L10n.t("Press Space while dragging, then speak.", "拖曳框選時按一下空白鍵，就可以開始說。"))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
                 MicrophonePicker(model: model, title: L10n.t("Dictation microphone", "口述用麥克風"))
                     .disabled(!model.settings.snipDictationEnabled)
             }
@@ -702,9 +755,20 @@ struct RecordToolPane: View {
                               "錄製全螢幕為 MP4；加 Shift 錄製區域。再按一次停止。")) {
             Section {
                 HotKeyRow(model: model, title: L10n.t("Record shortcut", "錄影快捷鍵"), hotKey: .record)
+                HotKeyRow(model: model, title: L10n.t("Pause or resume", "暫停／繼續"), hotKey: .pauseRecord)
                 LabeledContent(L10n.t("Edit an existing video", "剪輯現有影片")) {
                     Button { model.openTrimEditor() } label: { Label(L10n.t("Trim…", "剪輯…"), systemImage: "scissors") }
                 }
+            }
+            Section(L10n.t("Picture", "畫面")) {
+                Toggle(L10n.t("Count down 3 seconds before recording", "錄影前倒數 3 秒"), isOn: model.binding(\.recordCountdown))
+                Picker(L10n.t("Video size", "影片大小"), selection: model.binding(\.recordFullHD)) {
+                    Text(L10n.t("Original", "原尺寸")).tag(false)
+                    Text("1080p").tag(true)
+                }
+                Text(L10n.t("1080p makes a much smaller file; small text on a large screen is less sharp.",
+                            "1080p 的檔案小很多；大螢幕上的小字會比較不銳利。"))
+                    .font(.caption).foregroundStyle(.secondary)
             }
             Section(L10n.t("Audio", "聲音")) {
                 Toggle(L10n.t("Capture system audio", "錄製系統聲音"), isOn: model.binding(\.recordSystemAudio))
@@ -761,8 +825,8 @@ struct PanoramaToolPane: View {
     @ObservedObject var model: ToolSettingsModel
 
     var body: some View {
-        ToolPane(help: L10n.t("Drag over scrollable content, scroll, then press again to stitch one long image.",
-                              "框選可捲動的內容並捲動，再按一次即拼接成長圖。")) {
+        ToolPane(help: L10n.t("Drag over scrollable content, scroll, then press again to stitch one long image. With Shift it is saved to a file.",
+                              "框選可捲動的內容並捲動，再按一次即拼接成長圖。加按 Shift 會存成檔案。")) {
             Section {
                 HotKeyRow(model: model, title: L10n.t("Panorama shortcut", "長截圖快捷鍵"), hotKey: .panorama)
             }

@@ -142,6 +142,7 @@ if args.count >= 2, args[1] == "--bench-stitch" {
 Task { @MainActor in
     do {
         try SelfTestRunner.run()
+        try await SelfTestRunner.runAsync()
         print("TeachLensSelfTest: PASS")
         Foundation.exit(EXIT_SUCCESS)
     } catch {

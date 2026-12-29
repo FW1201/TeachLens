@@ -10,16 +10,33 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     private var languageObserver: NSObjectProtocol?
     private var classSession: ClassSession?
     private var classItem: NSMenuItem?
+    /// "Save Last Class…", shown while there is something to save.
+    private weak var classRecordItem: NSMenuItem?
     private var graphicalItem: NSMenuItem?
     private var isRecording = false
+    private var recordingPaused = false
+    private var recordingClock: Timer?
+    /// Stop and Pause, shown at the top of the menu during a recording.
+    private var recordingItems: [NSMenuItem] = []
+    private weak var pauseItem: NSMenuItem?
+    private var recordingElapsed: (() -> TimeInterval?)?
+    private var recordingHasVoice: (() -> Bool)?
+    /// Shown under Stop and Pause while the teacher's voice isn't recorded.
+    private weak var noVoiceItem: NSMenuItem?
+    private let clipboardMenu = ClipboardNSMenu()
+    /// The display stays on during a class or a recording.
+    private let keepAwake = IdleSleepAssertion()
     private var onboarding: OnboardingController?
-    /// What was showing before "Hide overlays", to bring it back.
-    private var hiddenOverlays: (keystrokes: Bool, spotlight: Bool, captions: Bool)?
+    /// "Hide overlays" is on.
+    private var overlaysHidden = false
     private let shortcutCard = ShortcutCard()
+    /// The entries of the Tools submenu with the name of their shortcut.
+    private var toolShortcuts: [(item: NSMenuItem, name: String)] = []
 
     /// Rebuilds the status menu and Settings in the newly chosen language.
     private func applyLanguageChange() {
         guard let appController, let courseModeController else { return }
+        MainMenu.install()
         if let statusItem {
             NSStatusBar.system.removeStatusItem(statusItem)
         }
@@ -39,6 +56,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         TeachLensAppIcon.apply()
+        MainMenu.install()
 
         let settingsStore = UserDefaultsSettingsStore()
         let savedSettings = settingsStore.load()
@@ -52,9 +70,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         let permissionService = SystemPermissionService()
         let userSelectedResourceAccess = UserDefaultsUserSelectedResourceAccess()
         let displayManager = SystemDisplayManager()
-        let captureService = ScreenCaptureKitCaptureService(displayManager: displayManager)
+        let captureService = ScreenCaptureKitCaptureService()
+        CaptureResults.shared.configure(settingsStore: settingsStore, access: userSelectedResourceAccess)
         let overlayController = OverlayWindowController(
-            userSelectedResourceAccess: userSelectedResourceAccess,
             settingsStore: settingsStore,
             permissionService: permissionService
         )
@@ -107,6 +125,15 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         modeCoordinator.onToggleWhiteboard = { [weak whiteboardController] in
             whiteboardController?.toggle()
         }
+        whiteboardController.captureScreen = {
+            let chosen = PresentationDisplay.screen().flatMap(PresentationDisplay.displayID)
+            guard let display = displayManager.displays().first(where: { $0.id == chosen }) ?? displayManager.activeDisplay() else {
+                throw ScreenCaptureError.displayNotFound
+            }
+            return try await captureService.captureDisplay(display, showing: .screenshot).image
+        }
+        CaptureResults.shared.addPictureToWhiteboard = { [weak whiteboardController] in whiteboardController?.addPicture($0) }
+        CaptureResults.shared.addTextToWhiteboard = { [weak whiteboardController] in whiteboardController?.addText($0) }
 
         let captionController = CaptionController()
         captionController.onHotkeyChange = { [weak hotkeyService] in
@@ -129,22 +156,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         keystrokeController.onControlAlone = { [weak self] alone in
             self?.shortcutCard.controlHeld(alone: alone)
         }
-        modeCoordinator.additionalCaptureExclusions = { [weak self, weak keystrokeController, weak spotlightController, weak captionController] in
-            [
-                keystrokeController?.windowNumberForCaptureExclusion,
-                spotlightController?.windowNumberForCaptureExclusion,
-                captionController?.windowNumberForCaptureExclusion,
-                self?.graphicalTools?.windowNumber
-            ].compactMap { $0 }
-        }
-        modeCoordinator.keystrokeFrameProvider = { [weak keystrokeController] in
-            keystrokeController?.recordingFrame()
-        }
-
         let courseModeController = CourseModeController(keystrokes: keystrokeController, spotlight: spotlightController)
-        courseModeController.setCaptions = { [weak captionController] on in
-            captionController?.setEnabled(on)
+        courseModeController.setCaptions = { [weak captionController] on, explain in
+            captionController?.setEnabled(on, explain: explain)
         }
+        courseModeController.overlaysHidden = { [weak self] in self?.overlaysHidden ?? false }
         courseModeController.captionsEnabled = { [weak captionController] in
             captionController?.isRunning ?? false
         }
@@ -190,11 +206,22 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             self.onboarding = onboarding
         }
         let classSession = ClassSession(courseModes: courseModeController, testCenter: testCenter)
-        classSession.onChange = { [weak self] inClass in self?.classStateChanged(inClass) }
+        classSession.onChange = { [weak self, weak modeCoordinator] inClass in
+            self?.classStateChanged(inClass)
+            if !inClass { modeCoordinator?.liveInk.stop() }
+        }
+        classSession.onMinute = { [weak self] minutes in
+            self?.graphicalTools?.classMinutes = minutes
+            self?.updateRecordingIndicator()
+        }
+        modeCoordinator.onToggleClass = { [weak classSession] in classSession?.toggle() }
+        classSession.onRecordChange = { [weak self] in self?.updateClassRecordItem() }
         classSession.openCheck = { [weak self] in self?.appController?.openSettingsPane("Check") }
         classSession.isRecording = { [weak self] in self?.isRecording ?? false }
+        classSession.makeRecord = { ClassRecord(captions: captionController, whiteboard: whiteboardController) }
         self.classSession = classSession
 
+        FocusReturn.watchMenus()
         statusItem = makeStatusItem(controller: appController!, courseModes: courseModeController)
         languageObserver = NotificationCenter.default.addObserver(
             forName: L10n.didChangeNotification, object: nil, queue: .main
@@ -206,22 +233,39 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         modeCoordinator.onRecordingStateChanged = { [weak self, weak captionController] recording in
             self?.isRecording = recording
+            self?.recordingPaused = false
             self?.graphicalTools?.recording = recording
-            self?.updateRecordingIndicator(recording)
+            self?.updateRecordingIndicator()
+            self?.updateKeepAwake()
             captionController?.recordingStateChanged(recording)
             if !recording { self?.offerCaptionExport(captionController) }
         }
+        modeCoordinator.onRecordingPauseChanged = { [weak self, weak captionController] paused in
+            captionController?.recordingPauseChanged(paused)
+            self?.recordingPaused = paused
+            self?.graphicalTools?.recordingPaused = paused
+            self?.updateRecordingIndicator()
+        }
+        recordingElapsed = { [weak modeCoordinator] in modeCoordinator?.recordingElapsed }
+        recordingHasVoice = { [weak modeCoordinator] in modeCoordinator?.recordingHasVoice ?? true }
+        modeCoordinator.onRecordingVoiceChanged = { [weak self] in self?.updateRecordingIndicator() }
+        modeCoordinator.onOpenSettingsPane = { [weak self] in self?.appController?.openSettingsPane($0) }
         hotkeyService.start()
         keystrokeController.start()
         spotlightController.start()
-        courseModeController.restoreLastMode()
+        let interrupted = classSession.restoreInterruptedClass()
+        if !interrupted { courseModeController.restoreLastMode() }
+        // After the notice about the class, if there is one.
+        DispatchQueue.main.asyncAfter(deadline: .now() + (interrupted ? 6 : 2)) { [weak modeCoordinator] in
+            MainActor.assumeIsolated { modeCoordinator?.remindOfUnsavedRecordings() }
+        }
 
         // On a fresh install, open the three-step guide so the user has a clear
         // entry point instead of a silent menu-bar-only launch (issue #21).
         // Upgrading users are detected as returning by hasCompletedFirstLaunch,
         // so they don't get an unexpected pop-up.
         if !settingsStore.hasCompletedFirstLaunch {
-            onboarding?.show()
+            onboarding?.show(firstLaunch: true)
         }
         settingsStore.markFirstLaunchCompleted()
 
@@ -236,23 +280,114 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         graphicalTools?.screenConfigurationChanged()
     }
 
-    public func applicationWillTerminate(_ notification: Notification) {
-        SingleInstance.release()
+    /// Quitting during a class, a recording or with an unsaved transcript is
+    /// usually a slip, so ask once.
+    public func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let classSession, let captions = appController?.captionController else { return .terminateNow }
+        let concerns = QuitCheck.concerns(recording: isRecording, unsaved: captions.unsavedSentences(),
+                                          inClass: classSession.inClass)
+        switch QuitCheck.ask(concerns) {
+        case .cancel:
+            return .terminateCancel
+        case .accept(.stopRecording):
+            // The video is saved in its own dialog; quitting comes after that.
+            appController?.toggleRecording()
+            return .terminateCancel
+        case .accept(.saveTranscript):
+            // A class is saved as a whole, with its whiteboard pages.
+            if let record = classSession.record ?? classSession.lastRecord, record.summary != nil, !record.save() {
+                return .terminateCancel
+            }
+            if captions.unsavedSentences() > 0, !captions.exportTranscript("txt") { return .terminateCancel }
+        case .accept(.endClass), .quit:
+            break
+        }
+        classSession.endQuietly()
+        return .terminateNow
     }
 
-    /// Swaps the menu-bar icon for a red record indicator while recording.
-    private func updateRecordingIndicator(_ recording: Bool) {
-        guard let button = statusItem?.button else { return }
-        if recording {
-            let config = NSImage.SymbolConfiguration(paletteColors: [.systemRed])
-            let image = NSImage(systemSymbolName: "record.circle.fill", accessibilityDescription: "Recording")?
-                .withSymbolConfiguration(config)
-            image?.size = NSSize(width: Self.menuBarIconGlyph, height: Self.menuBarIconGlyph)
-            button.image = image
-            button.contentTintColor = nil
-        } else {
+    public func applicationWillTerminate(_ notification: Notification) {
+        SingleInstance.release()
+        Relaunch.openAgainIfRequested()
+    }
+
+    /// While recording, the menu-bar icon turns into a red record (or orange
+    /// pause) sign with the recorded time next to it.
+    private func updateRecordingIndicator() {
+        guard let statusItem, let button = statusItem.button else { return }
+        for item in recordingItems { item.isHidden = !isRecording }
+        let voice = recordingHasVoice?() ?? true
+        if voice { noVoiceItem?.isHidden = true }
+        pauseItem?.title = recordingPaused ? L10n.t("Resume Recording", "繼續錄影") : L10n.t("Pause Recording", "暫停錄影")
+        pauseItem?.image = Self.menuSymbol(recordingPaused ? "play.circle" : "pause.circle")
+        recordingClock?.invalidate()
+        recordingClock = nil
+        // In class: how long it has been going on, next to the icon. During a
+        // recording its own time stands there, and the class time in the menu.
+        let classTime = classSession?.minutes.map(ClassSession.text(minutes:))
+        classItem?.badge = classTime.map { NSMenuItemBadge(string: $0) }
+        guard isRecording else {
             button.image = Self.menuBarIcon()
+            button.font = .monospacedDigitSystemFont(ofSize: NSFont.systemFontSize(for: .small), weight: .medium)
+            button.title = classTime.map { " " + $0 } ?? (button.image == nil ? "TeachLens" : "")
+            button.imagePosition = button.image == nil ? .noImage : classTime == nil ? .imageOnly : .imageLeading
             button.contentTintColor = classSession?.inClass == true ? .systemGreen : nil
+            statusItem.length = classTime == nil && button.image != nil ? NSStatusItem.squareLength : NSStatusItem.variableLength
+            return
+        }
+        button.image = Self.recordingIcon(paused: recordingPaused, voice: voice)
+        button.contentTintColor = nil
+        button.imagePosition = .imageLeading
+        // Digits of one width, so the icons beside it stay put.
+        button.font = .monospacedDigitSystemFont(ofSize: NSFont.systemFontSize(for: .small), weight: .medium)
+        statusItem.length = NSStatusItem.variableLength
+        showRecordingTime()
+        guard !recordingPaused else { return }
+        let clock = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.showRecordingTime() }
+        }
+        RunLoop.main.add(clock, forMode: .common)
+        recordingClock = clock
+    }
+
+    /// The record or pause sign, followed by a crossed-out microphone while the
+    /// teacher's voice isn't recorded.
+    static func recordingIcon(paused: Bool, voice: Bool) -> NSImage {
+        var signs = [paused ? "pause.circle.fill" : "record.circle.fill"]
+        if !voice { signs.append("mic.slash.fill") }
+        let glyph = menuBarIconGlyph
+        let image = NSImage(size: NSSize(width: glyph * CGFloat(signs.count) + CGFloat(signs.count - 1) * 3, height: glyph),
+                            flipped: false) { _ in
+            for (index, name) in signs.enumerated() {
+                let color: NSColor = index > 0 || paused ? .systemOrange : .systemRed
+                let config = NSImage.SymbolConfiguration(pointSize: glyph, weight: .regular)
+                    .applying(NSImage.SymbolConfiguration(paletteColors: [color]))
+                guard let sign = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
+                    .withSymbolConfiguration(config) else { continue }
+                let scale = min(glyph / sign.size.width, glyph / sign.size.height)
+                let size = NSSize(width: sign.size.width * scale, height: sign.size.height * scale)
+                sign.draw(in: NSRect(x: CGFloat(index) * (glyph + 3) + (glyph - size.width) / 2, y: (glyph - size.height) / 2,
+                                     width: size.width, height: size.height))
+            }
+            return true
+        }
+        let state = paused ? L10n.t("Recording paused", "錄影已暫停") : L10n.t("Recording", "錄影中")
+        image.accessibilityDescription = voice ? state
+            : state + L10n.t(", without your voice", "，沒有錄到你的聲音")
+        return image
+    }
+
+    private func showRecordingTime() {
+        guard let button = statusItem?.button, let elapsed = recordingElapsed?() else { return }
+        let text = " " + RecordingTimeline.text(elapsed)
+        if button.title != text { button.title = text }
+    }
+
+    private func updateKeepAwake() {
+        if isRecording || classSession?.inClass == true {
+            keepAwake.begin(reason: "TeachLens class or recording")
+        } else {
+            keepAwake.end()
         }
     }
 
@@ -270,14 +405,38 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             } else {
                 button.title = "TeachLens"
             }
+            // The icon alone has no name for VoiceOver.
+            button.setAccessibilityLabel("TeachLens")
         }
 
         let menu = NSMenu()
+
+        let stopItem = NSMenuItem(title: L10n.t("Stop Recording", "停止錄影"),
+                                  action: #selector(AppController.toggleRecording), keyEquivalent: "")
+        stopItem.image = Self.menuSymbol("stop.circle")
+        let pauseItem = NSMenuItem(title: "", action: #selector(AppController.togglePauseRecording), keyEquivalent: "")
+        self.pauseItem = pauseItem
+        let noVoiceItem = NSMenuItem(title: L10n.t("Your voice isn’t being recorded", "沒有錄到你的聲音"), action: nil, keyEquivalent: "")
+        noVoiceItem.image = Self.menuSymbol("mic.slash")
+        self.noVoiceItem = noVoiceItem
+        recordingItems = [stopItem, pauseItem, noVoiceItem, .separator()]
+        for item in recordingItems {
+            item.target = controller
+            item.isHidden = true
+            menu.addItem(item)
+        }
 
         let classItem = NSMenuItem(title: "", action: #selector(toggleClass(_:)), keyEquivalent: "")
         classItem.target = self
         self.classItem = classItem
         menu.addItem(classItem)
+        let classRecordItem = NSMenuItem(title: L10n.t("Save Last Class…", "儲存上一堂課的紀錄…"),
+                                         action: #selector(saveClassRecord(_:)), keyEquivalent: "")
+        classRecordItem.target = self
+        classRecordItem.image = Self.menuSymbol("tray.and.arrow.down")
+        self.classRecordItem = classRecordItem
+        updateClassRecordItem()
+        menu.addItem(classRecordItem)
 
         let modesItem = NSMenuItem(title: L10n.t("Course Mode", "課程模式"), action: nil, keyEquivalent: "")
         modesItem.image = Self.menuSymbol("square.stack")
@@ -296,8 +455,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
         // Every tool, with its options, in one submenu.
         let tools = NSMenu(title: L10n.t("Tools", "工具"))
-        let skipped: Set<Selector> = [#selector(AppController.showSettings), #selector(AppController.checkPermissions),
-                                      #selector(AppController.quit)]
+        let skipped: Set<Selector> = [#selector(AppController.showSettings), #selector(AppController.quit)]
+        toolShortcuts = []
         for entry in Self.statusMenuEntries() {
             if let action = entry.action, skipped.contains(action) { continue }
             if entry.isSeparator {
@@ -308,6 +467,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             menuItem.image = Self.menuSymbol(entry.symbol)
             menuItem.target = controller
             tools.addItem(menuItem)
+            if let shortcut = entry.shortcut { toolShortcuts.append((menuItem, shortcut)) }
         }
         if tools.items.last?.isSeparatorItem == true { tools.removeItem(at: tools.items.count - 1) }
 
@@ -348,7 +508,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         let toolsItem = NSMenuItem(title: L10n.t("Tools", "工具"), action: nil, keyEquivalent: "")
         toolsItem.image = Self.menuSymbol("wrench.and.screwdriver")
         toolsItem.submenu = tools
+        tools.delegate = self
         menu.addItem(toolsItem)
+        let clipboardItem = NSMenuItem(title: L10n.t("Clipboard", "剪貼簿"), action: nil, keyEquivalent: "")
+        clipboardItem.image = Self.menuSymbol("doc.on.clipboard")
+        clipboardItem.submenu = clipboardMenu.makeMenu()
+        menu.addItem(clipboardItem)
         menu.addItem(.separator())
 
         let checkItem = NSMenuItem(title: L10n.t("Check & Test…", "總覽與測試…"),
@@ -362,7 +527,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         settingsItem.image = Self.menuSymbol("gearshape")
         menu.addItem(settingsItem)
         menu.addItem(.separator())
-        let quitItem = NSMenuItem(title: L10n.t("Quit", "結束 TeachLens"), action: #selector(AppController.quit),
+        let quitItem = NSMenuItem(title: L10n.t("Quit TeachLens", "結束 TeachLens"), action: #selector(AppController.quit),
                                   keyEquivalent: "q")
         quitItem.target = controller
         quitItem.image = Self.menuSymbol("power")
@@ -375,24 +540,23 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// Control+Option+Command+H: hide everything students can see at once, and
-    /// bring exactly that back on the second press.
+    /// bring it back on the second press. Captions keep listening, and a course
+    /// mode chosen meanwhile shows up when the overlays come back.
     private func toggleHideOverlays(keystrokes: KeystrokeController, spotlight: SpotlightController,
                                     captions: CaptionController) {
-        if let hidden = hiddenOverlays {
-            keystrokes.update { $0.enabled = hidden.keystrokes }
-            spotlight.setSpotlight(hidden.spotlight)
-            spotlight.setSuspended(false)
-            captions.setEnabled(hidden.captions)
-            hiddenOverlays = nil
+        overlaysHidden.toggle()
+        keystrokes.setHidden(overlaysHidden)
+        spotlight.setSuspended(overlaysHidden)
+        captions.setHidden(overlaysHidden)
+        if !overlaysHidden {
             GlassToast.shared.show(symbol: "eye", title: L10n.t("Overlays back", "已恢復畫面提示"))
         } else {
-            hiddenOverlays = (keystrokes.settings.enabled, spotlight.spotlightOn, captions.isRunning)
-            keystrokes.update { $0.enabled = false }
-            spotlight.setSpotlight(false)
-            spotlight.setSuspended(true)
-            captions.setEnabled(false)
+            let settings = UserDefaultsSettingsStore().load()
+            let keys = HotkeyConflicts.displayString(keyCode: settings.hideOverlaysHotKeyCode,
+                                                     modifiers: settings.hideOverlaysHotKeyModifiers)
             GlassToast.shared.show(symbol: "eye.slash", title: L10n.t("All overlays hidden", "已隱藏所有畫面提示"),
-                                   message: L10n.t("Press ⌃⌥⌘H again to bring them back.", "再按 ⌃⌥⌘H 恢復。"))
+                                   message: L10n.t("Press \(keys) again to bring them back.", "再按 \(keys) 恢復。")
+                                       + (captions.isRunning ? L10n.t(" Captions keep listening.", "字幕仍在收音。") : ""))
         }
     }
 
@@ -418,6 +582,14 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         classSession?.toggle()
     }
 
+    @objc private func saveClassRecord(_ sender: NSMenuItem) {
+        classSession?.lastRecord?.save()
+    }
+
+    private func updateClassRecordItem() {
+        classRecordItem?.isHidden = classSession?.lastRecord == nil
+    }
+
     @objc private func openCheckAndTest(_ sender: NSMenuItem) {
         appController?.openSettingsPane("Check")
     }
@@ -426,9 +598,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     private func classStateChanged(_ inClass: Bool) {
         classItem?.title = inClass ? L10n.t("End Class", "下課") : L10n.t("Start Class", "開始上課")
         classItem?.image = Self.menuSymbol(inClass ? "stop.circle" : "play.circle")
-        if !isRecording {
-            statusItem?.button?.contentTintColor = inClass ? .systemGreen : nil
-        }
+        updateRecordingIndicator()
+        updateKeepAwake()
     }
 
     @objc private func toggleGraphicalTools(_ sender: NSMenuItem) {
@@ -462,41 +633,46 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         let keyEquivalent: String
         /// The SF Symbol shown beside the title; the same one Graphical Mode uses.
         let symbol: String?
+        /// The name of its shortcut in `HotkeyConflicts`.
+        let shortcut: String?
 
         var isSeparator: Bool { action == nil }
 
         static let separator = StatusMenuEntry(title: "", action: nil, keyEquivalent: "")
 
-        init(title: String, action: Selector?, keyEquivalent: String, symbol: String? = nil) {
+        init(title: String, action: Selector?, keyEquivalent: String, symbol: String? = nil, shortcut: String? = nil) {
             self.title = title
             self.action = action
             self.keyEquivalent = keyEquivalent
             self.symbol = symbol
+            self.shortcut = shortcut
         }
     }
 
     /// The status-bar menu. It broadly follows the Windows ZoomIt tray order
-    /// (Options first, then the modes, then Check Permissions and Quit), with
+    /// (Options first, then the modes, then Quit), with
     /// Panorama Capture as a macOS-only addition after Record and the Break
     /// Timer placed at the end of the mode group (below Panorama Capture).
     static func statusMenuEntries() -> [StatusMenuEntry] {
         [
             StatusMenuEntry(title: L10n.t("Settings…", "設定…"), action: #selector(AppController.showSettings), keyEquivalent: ",", symbol: "gearshape"),
             .separator,
-            StatusMenuEntry(title: L10n.t("Draw", "畫筆"), action: #selector(AppController.activateDrawWithoutZoom), keyEquivalent: "", symbol: "pencil.tip"),
-            StatusMenuEntry(title: L10n.t("Static Zoom", "靜態放大"), action: #selector(AppController.activateStaticZoom), keyEquivalent: "", symbol: "plus.magnifyingglass"),
-            StatusMenuEntry(title: L10n.t("Live Zoom", "即時放大"), action: #selector(AppController.activateLiveZoom), keyEquivalent: "", symbol: "dot.viewfinder"),
-            StatusMenuEntry(title: L10n.t("Record Screen", "錄製螢幕"), action: #selector(AppController.toggleRecording), keyEquivalent: "", symbol: "record.circle"),
-            StatusMenuEntry(title: L10n.t("Panorama Capture", "長截圖"), action: #selector(AppController.startPanorama), keyEquivalent: "", symbol: "rectangle.split.1x2"),
-            StatusMenuEntry(title: "DemoMirror", action: #selector(AppController.toggleDemoMirror), keyEquivalent: "", symbol: "rectangle.on.rectangle"),
-            StatusMenuEntry(title: L10n.t("Break Timer", "休息計時器"), action: #selector(AppController.toggleBreakTimer), keyEquivalent: "", symbol: "timer"),
-            StatusMenuEntry(title: L10n.t("Show Keystrokes", "顯示按鍵"), action: #selector(AppController.toggleKeystrokes), keyEquivalent: "", symbol: "command"),
-            StatusMenuEntry(title: L10n.t("Spotlight", "聚光燈"), action: #selector(AppController.toggleSpotlight), keyEquivalent: "", symbol: "lightbulb"),
-            StatusMenuEntry(title: L10n.t("Live Captions", "即時字幕"), action: #selector(AppController.toggleCaptions), keyEquivalent: "", symbol: "captions.bubble"),
-            StatusMenuEntry(title: L10n.t("Whiteboard", "白板"), action: #selector(AppController.toggleWhiteboard), keyEquivalent: "", symbol: "rectangle.and.pencil.and.ellipsis"),
+            StatusMenuEntry(title: L10n.t("Draw", "畫筆"), action: #selector(AppController.activateDrawWithoutZoom), keyEquivalent: "", symbol: "pencil.tip", shortcut: "Draw"),
+            StatusMenuEntry(title: L10n.t("Draw on Live Screen", "即時標註"), action: #selector(AppController.toggleLiveInk), keyEquivalent: "", symbol: "scribble.variable", shortcut: "Live Drawing"),
+            StatusMenuEntry(title: L10n.t("Static Zoom", "靜態放大"), action: #selector(AppController.activateStaticZoom), keyEquivalent: "", symbol: "plus.magnifyingglass", shortcut: "Static Zoom"),
+            StatusMenuEntry(title: L10n.t("Live Zoom", "即時放大"), action: #selector(AppController.activateLiveZoom), keyEquivalent: "", symbol: "dot.viewfinder", shortcut: "Live Zoom"),
+            StatusMenuEntry(title: L10n.t("Screenshot", "截圖"), action: #selector(AppController.captureRegion), keyEquivalent: "", symbol: "camera.viewfinder", shortcut: "Snip"),
+            StatusMenuEntry(title: L10n.t("Get Text and QR Codes", "擷取文字與 QR 碼"), action: #selector(AppController.recognizeText), keyEquivalent: "", symbol: "text.viewfinder", shortcut: "OCR Snip"),
+            StatusMenuEntry(title: L10n.t("Record Screen", "錄製螢幕"), action: #selector(AppController.toggleRecording), keyEquivalent: "", symbol: "record.circle", shortcut: "Record Screen"),
+            StatusMenuEntry(title: L10n.t("Panorama Capture", "長截圖"), action: #selector(AppController.startPanorama), keyEquivalent: "", symbol: "rectangle.split.1x2", shortcut: "Panorama"),
+            StatusMenuEntry(title: L10n.t("Mirror Window", "鏡像視窗"), action: #selector(AppController.toggleDemoMirror), keyEquivalent: "", symbol: "rectangle.on.rectangle", shortcut: "DemoMirror"),
+            StatusMenuEntry(title: L10n.t("Break Timer", "休息計時器"), action: #selector(AppController.toggleBreakTimer), keyEquivalent: "", symbol: "timer", shortcut: "Break Timer"),
+            StatusMenuEntry(title: L10n.t("Show Keystrokes", "顯示按鍵"), action: #selector(AppController.toggleKeystrokes), keyEquivalent: "", symbol: "command", shortcut: "Show Keystrokes"),
+            StatusMenuEntry(title: L10n.t("Spotlight", "聚光燈"), action: #selector(AppController.toggleSpotlight), keyEquivalent: "", symbol: "lightbulb", shortcut: "Spotlight"),
+            StatusMenuEntry(title: L10n.t("Live Captions", "即時字幕"), action: #selector(AppController.toggleCaptions), keyEquivalent: "", symbol: "captions.bubble", shortcut: "Live Captions"),
+            StatusMenuEntry(title: L10n.t("Whiteboard", "白板"), action: #selector(AppController.toggleWhiteboard), keyEquivalent: "", symbol: "rectangle.and.pencil.and.ellipsis", shortcut: "Whiteboard"),
             .separator,
-            StatusMenuEntry(title: L10n.t("Check Permissions", "檢查權限"), action: #selector(AppController.checkPermissions), keyEquivalent: "", symbol: "checkmark.shield"),
-            StatusMenuEntry(title: L10n.t("Quit", "結束 TeachLens"), action: #selector(AppController.quit), keyEquivalent: "q", symbol: "power")
+            StatusMenuEntry(title: L10n.t("Quit TeachLens", "結束 TeachLens"), action: #selector(AppController.quit), keyEquivalent: "q", symbol: "power")
         ]
     }
 
@@ -535,5 +711,20 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private static func loadTeachLensIcon() -> NSImage? {
         TeachLensAppIcon.loadTemplateIcon()
+    }
+}
+
+extension AppDelegate: NSMenuDelegate {
+    /// The Tools submenu opens: show the shortcuts as they are set now. They are
+    /// badges, not key equivalents: the global shortcut does the work, and a
+    /// menu that also reacted to the keys would switch a tool twice.
+    public func menuNeedsUpdate(_ menu: NSMenu) {
+        let keys = Dictionary(HotkeyConflicts.registeredShortcuts(app: UserDefaultsSettingsStore().load())
+            .map { ($0.name, HotkeyConflicts.displayString(keyCode: $0.keyCode, modifiers: $0.modifiers)) },
+            uniquingKeysWith: { first, _ in first })
+        for (item, name) in toolShortcuts {
+            item.badge = keys[name].map { NSMenuItemBadge(string: $0) }
+            if item.action == #selector(AppController.toggleLiveInk) { item.state = LiveInk.isShowing ? .on : .off }
+        }
     }
 }

@@ -688,6 +688,9 @@ public enum PanoramaStitcher {
             }
         }
 
+        // The scoring below runs on several threads and only reads these.
+        let prevMask = prevGradient, curMask = curGradient
+
         // Scan most of the frame so fast scrolls (where the true shift exceeds a
         // small window) find the global minimum instead of locking a small
         // harmonic alias that stacks near-identical bands.
@@ -704,7 +707,7 @@ public enum PanoramaStitcher {
         let fixedOverlayRows = ignoreTopRows + ignoredBottomRows
         let effectiveContentRows = max(1, h - fixedOverlayRows)
 
-        func score(dx: Int, dy: Int, useGradientMask: Bool) -> Double? {
+        @Sendable func score(dx: Int, dy: Int, useGradientMask: Bool) -> Double? {
             let x0 = max(margin, -dx)
             let x1 = min(w - margin, w - dx)
             let y0 = max(max(max(margin, -dy), ignoreTopRows), ignoreTopRows - dy)
@@ -716,8 +719,8 @@ public enum PanoramaStitcher {
             var samples = 0
             prev.withUnsafeBufferPointer { pp in
                 cur.withUnsafeBufferPointer { pc in
-                    prevGradient.withUnsafeBufferPointer { pg in
-                        curGradient.withUnsafeBufferPointer { cg in
+                    prevMask.withUnsafeBufferPointer { pg in
+                        curMask.withUnsafeBufferPointer { cg in
                             var y = y0
                             while y < y1 {
                                 let curRow = y * w
@@ -752,7 +755,9 @@ public enum PanoramaStitcher {
             guard bounds.lo <= bounds.hi else { return nil }
             let span = bounds.hi - bounds.lo + 1
             var scores = [Double](repeating: Double.greatestFiniteMagnitude, count: span)
-            scores.withUnsafeMutableBufferPointer { buf in
+            scores.withUnsafeMutableBufferPointer { buffer in
+                // Each iteration writes only its own index.
+                nonisolated(unsafe) let buf = buffer
                 DispatchQueue.concurrentPerform(iterations: span) { i in
                     let dy = bounds.lo + i
                     if dy == 0 { return }
@@ -777,7 +782,9 @@ public enum PanoramaStitcher {
             guard bounds.lo <= bounds.hi else { return nil }
             let span = bounds.hi - bounds.lo + 1
             var scores = [Double](repeating: Double.greatestFiniteMagnitude, count: span)
-            scores.withUnsafeMutableBufferPointer { buf in
+            scores.withUnsafeMutableBufferPointer { buffer in
+                // Each iteration writes only its own index.
+                nonisolated(unsafe) let buf = buffer
                 DispatchQueue.concurrentPerform(iterations: span) { i in
                     let dx = bounds.lo + i
                     if dx == 0 { return }
@@ -871,6 +878,14 @@ public enum PanoramaStitcher {
         return count > 0 ? Double(total) / Double(count) : Double.greatestFiniteMagnitude
     }
 
+    /// A fixed strip too narrow or too pale for the checks below, such as a
+    /// scroll bar that the selected region only just touches. It counts when
+    /// every row, from the very edge on, stays the same in every transition.
+    static func paleEdgeRows(stationary: [Int], pale: [Int], support: [Int]) -> Int {
+        let rows = support.indices.prefix { support[$0] >= 2 && max(stationary[$0], pale[$0]) == support[$0] }.count
+        return rows > 0 && rows < support.count ? min(support.count, rows + 4) : 0
+    }
+
     /// Detect a fixed header at the top of the captured region. For a real
     /// sticky header, `cur[y]` stays nearly identical to `prev[y]`, while the
     /// scrolled-page comparison `cur[y]` vs. `prev[y + stepY]` is clearly
@@ -884,6 +899,7 @@ public enum PanoramaStitcher {
 
         var support = [Int](repeating: 0, count: maxHeader)
         var stationary = [Int](repeating: 0, count: maxHeader)
+        var pale = [Int](repeating: 0, count: maxHeader)
 
         for k in 1..<composedIndices.count {
             let stepY = steps[k].y
@@ -902,6 +918,7 @@ public enum PanoramaStitcher {
                 if sameDiff <= 8 && shiftedDiff >= max(24, sameDiff + 14) {
                     stationary[y] += 1
                 }
+                if sameDiff <= 1.5 && shiftedDiff >= 4 { pale[y] += 1 }
             }
         }
 
@@ -909,7 +926,9 @@ public enum PanoramaStitcher {
         var toleratedGaps = 0
         let requiredSupport = 2
         for y in 0..<maxHeader {
-            let rowLooksFixed = support[y] >= requiredSupport && stationary[y] * 3 >= support[y] * 2
+            // Next to a fixed bar, a faint edge or shadow belongs to it too.
+            let evidence = lastHeaderRow >= 0 ? max(stationary[y], pale[y]) : stationary[y]
+            let rowLooksFixed = support[y] >= requiredSupport && evidence * 3 >= support[y] * 2
             if rowLooksFixed {
                 lastHeaderRow = y
                 toleratedGaps = 0
@@ -923,7 +942,8 @@ public enum PanoramaStitcher {
         }
 
         let height = lastHeaderRow + 1
-        return height >= 12 && height < maxHeader ? min(maxHeader, height + 4) : 0
+        if height >= 12 && height < maxHeader { return min(maxHeader, height + 4) }
+        return paleEdgeRows(stationary: stationary, pale: pale, support: support)
     }
 
     /// Mirror of `fixedTopHeaderHeight` for a sticky footer pinned to the bottom
@@ -936,6 +956,7 @@ public enum PanoramaStitcher {
 
         var support = [Int](repeating: 0, count: maxFooter)
         var stationary = [Int](repeating: 0, count: maxFooter)
+        var pale = [Int](repeating: 0, count: maxFooter)
 
         for k in 1..<composedIndices.count {
             let stepY = steps[k].y
@@ -955,6 +976,7 @@ public enum PanoramaStitcher {
                 if sameDiff <= 8 && shiftedDiff >= max(24, sameDiff + 14) {
                     stationary[r] += 1
                 }
+                if sameDiff <= 1.5 && shiftedDiff >= 4 { pale[r] += 1 }
             }
         }
 
@@ -962,7 +984,9 @@ public enum PanoramaStitcher {
         var toleratedGaps = 0
         let requiredSupport = 2
         for r in 0..<maxFooter {
-            let rowLooksFixed = support[r] >= requiredSupport && stationary[r] * 3 >= support[r] * 2
+            // Next to a fixed bar, a faint edge or shadow belongs to it too.
+            let evidence = lastFooterRow >= 0 ? max(stationary[r], pale[r]) : stationary[r]
+            let rowLooksFixed = support[r] >= requiredSupport && evidence * 3 >= support[r] * 2
             if rowLooksFixed {
                 lastFooterRow = r
                 toleratedGaps = 0
@@ -976,7 +1000,8 @@ public enum PanoramaStitcher {
         }
 
         let height = lastFooterRow + 1
-        return height >= 12 && height < maxFooter ? min(maxFooter, height + 4) : 0
+        if height >= 12 && height < maxFooter { return min(maxFooter, height + 4) }
+        return paleEdgeRows(stationary: stationary, pale: pale, support: support)
     }
 
     /// Determine the inter-frame shift. On the first pair (`axis == nil`) both
@@ -1137,6 +1162,120 @@ public enum PanoramaStitcher {
         return nil
     }
 
+    // MARK: - Exact match
+
+    /// How far the page moved between two pictures, when what changed is
+    /// explained by the move and by no other. This is the usual case, because a
+    /// scrolled page is redrawn unchanged. Text lines repeat at a fixed
+    /// distance, so the searches above can settle on the line next to the right
+    /// one; here a neighbouring line fails, as its letters differ.
+    ///
+    /// Only points that changed are compared, so fixed bars at the side or top
+    /// don't count. Points that became darker and points that became lighter
+    /// must both match: on a white page the lighter ones match almost anywhere.
+    /// Returns nil when no move stands out.
+    static func exactShift(prev: [UInt8], cur: [UInt8], w: Int, h: Int, axis: Axis?, expected: Int?,
+                           furthest: Double = 5.0 / 6) -> Shift? {
+        guard prev.count == cur.count, prev.count == w * h, w > 16, h > 16, furthest > 0 else { return nil }
+        guard let axis else {
+            return exactShift(prev: prev, cur: cur, w: w, h: h, axis: .vertical, expected: expected, furthest: furthest)
+                ?? exactShift(prev: prev, cur: cur, w: w, h: h, axis: .horizontal, expected: expected, furthest: furthest)
+        }
+        let top = stationaryTopRows(prev, cur, w, h)
+        let bottom = h - stationaryBottomRows(prev, cur, w, h)
+        // Every row, as a thin line is only one row high.
+        let xStep = max(2, w / 120)
+        var darker: [Int32] = [], lighter: [Int32] = []
+        for y in top..<max(top, bottom) {
+            for x in stride(from: 0, to: w, by: xStep) {
+                let i = y * w + x
+                let change = Int(cur[i]) - Int(prev[i])
+                if change < -12 { darker.append(Int32(i)) } else if change > 12 { lighter.append(Int32(i)) }
+            }
+        }
+        let fewest = 40
+        guard darker.count >= fewest, lighter.count >= fewest else { return nil }
+
+        /// Share of the changed points that the move explains.
+        @Sendable func share(_ points: [Int32], _ move: Int) -> Double {
+            var seen = 0, same = 0
+            prev.withUnsafeBufferPointer { pp in
+                cur.withUnsafeBufferPointer { pc in
+                    for point in points {
+                        let i = Int(point)
+                        let from: Int
+                        if axis == .vertical {
+                            let y = i / w + move
+                            if y < 0 || y >= bottom { continue }
+                            from = i + move * w
+                        } else {
+                            let x = i % w + move
+                            if x < 0 || x >= w { continue }
+                            from = i + move
+                        }
+                        seen += 1
+                        if abs(Int(pc[i]) - Int(pp[from])) <= 16 { same += 1 }
+                    }
+                }
+            }
+            // A picture that scrolls into view holds most of the changed points,
+            // and none of them can be found in the previous frame.
+            return seen >= max(fewest * 2, points.count / 24) ? Double(same) / Double(seen) : 0
+        }
+        let darkerPoints = darker, lighterPoints = lighter
+        func best(_ range: ClosedRange<Int>) -> (move: Int, share: Double)? {
+            var shares = [Double](repeating: 0, count: range.count)
+            shares.withUnsafeMutableBufferPointer { buffer in
+                // Each iteration writes only its own index.
+                nonisolated(unsafe) let buf = buffer
+                DispatchQueue.concurrentPerform(iterations: range.count) { n in
+                    let move = range.lowerBound + n
+                    if move == 0 { return }
+                    let first = share(darkerPoints, move)
+                    buf[n] = first < 0.5 ? 0 : min(first, share(lighterPoints, move))
+                }
+            }
+            guard let top = shares.max(), top >= 0.5, let peak = shares.firstIndex(of: top) else { return nil }
+            if top < 0.97 {
+                // Something else moves too, such as a playing video. The right
+                // move then still stands out from all others.
+                let next = shares.enumerated().filter { abs($0.offset - peak) > 3 }.map(\.element).max() ?? 0
+                return top - next >= 0.15 ? (range.lowerBound + peak, top) : nil
+            }
+            // Equally good moves: a pattern that repeats exactly. Take the one
+            // nearest to the last step.
+            let target = expected ?? 0
+            return range.enumerated().filter { shares[$0.offset] >= top - 0.002 }
+                .min { abs($0.element - target) < abs($1.element - target) }.map { ($0.element, top) }
+        }
+
+        let limit = Int(Double(axis == .vertical ? h : w) * furthest)
+        var found: (move: Int, share: Double)?
+        if let expected, expected != 0 {
+            let reach = max(24, abs(expected) / 2)
+            let low = max(-limit, expected - reach), high = min(limit, expected + reach)
+            // Nearly perfect next to the last step: no need to look further.
+            if low <= high, let near = best(low...high), near.share >= 0.97 { found = near }
+        }
+        guard let found = found ?? best(-limit...limit) else { return nil }
+        return axis == .vertical ? Shift(dx: 0, dy: found.move, axis: axis, score: 1 - found.share)
+            : Shift(dx: found.move, dy: 0, axis: axis, score: 1 - found.share)
+    }
+
+    /// True when `middle` can be left out, because `last` alone still overlaps
+    /// `first` by three quarters. Slow scrolling gives many such pictures, and
+    /// keeping them all would fill the memory after a few seconds.
+    static func isRedundant(_ middle: Frame, between first: Frame, and last: Frame) -> Bool {
+        let w = first.width, h = first.height
+        guard middle.width == w, last.width == w, middle.height == h, last.height == h else { return false }
+        let base = luma(first)
+        guard let step = exactShift(prev: base, cur: luma(middle), w: w, h: h, axis: nil, expected: nil, furthest: 0.25) else { return false }
+        let before = step.axis == .vertical ? step.dy : step.dx
+        guard let total = exactShift(prev: base, cur: luma(last), w: w, h: h, axis: step.axis, expected: before, furthest: 0.25) else { return false }
+        let after = total.axis == .vertical ? total.dy : total.dx
+        return (before > 0) == (after > 0) && abs(after) > abs(before)
+    }
+
     // MARK: - Composition
 
     /// Stitch the accepted frames into a single panorama image. Frames are
@@ -1169,10 +1308,19 @@ public enum PanoramaStitcher {
         // and keeping a luma plane for each on top of the RGBA pixels can exhaust
         // memory and stall the whole stitch. Only the most recently composed
         // frame's luma is needed as the alignment reference.
-        // The first captured frame is a warm-up (soft/blurry); skip it so the
-        // panorama top is sharp. Base on the second frame.
-        var startIndex = frames.count > 12 ? 1 : 0
-        var referenceLuma = luma(frames[startIndex])
+        // The first captured frame can be a warm-up (soft/blurry); then base on
+        // the second frame so the panorama top is sharp. When the second frame
+        // matches it exactly, the first one is fine, and leaving it out would
+        // cut off the top of the page.
+        var startIndex = 0
+        var referenceLuma = luma(first)
+        if frames.count > 12, frames[1].width == w, frames[1].height == h {
+            let second = luma(frames[1])
+            if exactShift(prev: referenceLuma, cur: second, w: w, h: h, axis: nil, expected: nil) == nil {
+                startIndex = 1
+                referenceLuma = second
+            }
+        }
         var referenceConstantFraction = constantContentFraction(referenceLuma, w, h)
         var composedIndices = [startIndex]
         var origins: [(x: Int, y: Int)] = [(0, 0)]
@@ -1202,10 +1350,12 @@ public enum PanoramaStitcher {
             let curConstantFraction = constantContentFraction(curLuma, w, h)
             let searchAxis = directionConfirmed ? axis : nil
             var nextExpectedOverride: (dx: Int, dy: Int)?
-            var shift = findShift(prevLuma: referenceLuma, curLuma: curLuma, w: w, h: h,
-                                  expected: expected, axis: searchAxis,
-                                  prevConstantFraction: referenceConstantFraction,
-                                  curConstantFraction: curConstantFraction)
+            let exact = exactShift(prev: referenceLuma, cur: curLuma, w: w, h: h, axis: searchAxis,
+                                   expected: expected.map { axis == .horizontal ? $0.dx : $0.dy })
+            var shift = exact ?? findShift(prevLuma: referenceLuma, curLuma: curLuma, w: w, h: h,
+                                           expected: expected, axis: searchAxis,
+                                           prevConstantFraction: referenceConstantFraction,
+                                           curConstantFraction: curConstantFraction)
             if shift == nil,
                directionConfirmed,
                let axis,
@@ -1250,11 +1400,12 @@ public enum PanoramaStitcher {
             let sign = primary > 0 ? 1 : -1
             let absStep = abs(primary)
             // Drop sub-progress steps: too small to be real scroll, they stamp
-            // repeated near-duplicate bands.
-            if absStep < minProgress { continue }
+            // repeated near-duplicate bands. An exact last step is kept, or the
+            // bottom of the page would be missing.
+            if absStep < minProgress && !(exact != nil && directionConfirmed && i == frames.count - 1) { continue }
             // Spike guard: once a steady step is known, reject a step that jumps
             // far beyond it (harmonic alias) so we don't tile the same region.
-            if directionConfirmed, acceptedSteps.count >= 3 {
+            if exact == nil, directionConfirmed, acceptedSteps.count >= 3 {
                 let sorted = acceptedSteps.sorted()
                 let median = sorted[sorted.count / 2]
                 if absStep > max(median * 3, median + 64) { continue }
@@ -1379,9 +1530,13 @@ public enum PanoramaStitcher {
                                 originX: Int, originY: Int,
                                 axis: Axis, step: (x: Int, y: Int), feather: Int,
                                 suppressTopRows: Int, suppressBottomRows: Int = 0) {
-        src.withUnsafeBufferPointer { ps in
-            dst.withUnsafeMutableBufferPointer { pd in
-                written.withUnsafeMutableBufferPointer { pw in
+        src.withUnsafeBufferPointer { source in
+            dst.withUnsafeMutableBufferPointer { canvas in
+                written.withUnsafeMutableBufferPointer { mask in
+                    // Each iteration reads and writes only its own canvas row.
+                    nonisolated(unsafe) let ps = source
+                    nonisolated(unsafe) let pd = canvas
+                    nonisolated(unsafe) let pw = mask
                     DispatchQueue.concurrentPerform(iterations: srcH) { y in
                         if y < suppressTopRows { return }
                         if suppressBottomRows > 0 && y >= srcH - suppressBottomRows { return }

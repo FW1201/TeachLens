@@ -231,7 +231,13 @@ final class VideoTimelineView: NSView {
         return String(format: "%d:%02d.%02d", m, sec, cs)
     }
 
+    /// Shift and the left button mark a part to delete, like the right button,
+    /// which is awkward to drag with on a trackpad.
+    private var markingWithShift = false
+
     override func mouseDown(with event: NSEvent) {
+        markingWithShift = event.modifierFlags.contains(.shift)
+        if markingWithShift { return rightMouseDown(with: event) }
         window?.makeFirstResponder(self)
         let p = convert(event.locationInWindow, from: nil)
         let startX = x(for: trimStart), endX = x(for: trimEnd), pos = x(for: position)
@@ -267,6 +273,10 @@ final class VideoTimelineView: NSView {
     }
 
     override func mouseUp(with event: NSEvent) {
+        if markingWithShift {
+            markingWithShift = false
+            return rightMouseUp(with: event)
+        }
         if drag == .playhead { delegate?.timelineDidScrub(to: position, scrubbing: false) }
         normalizePendingDelete()
         drag = .none

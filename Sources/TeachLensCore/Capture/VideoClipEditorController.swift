@@ -93,6 +93,7 @@ final class VideoClipEditorController: NSObject, NSWindowDelegate, VideoTimeline
     private var volumeSlider: NSSlider!
     private var transitionPopup: NSPopUpButton!
     private var deleteButton: NSButton!
+    private weak var saveButton: NSButton?
 
     /// The segments making up the composition (in order). The first starts as
     /// the original recording; more are appended or split by delete edits.
@@ -105,6 +106,7 @@ final class VideoClipEditorController: NSObject, NSWindowDelegate, VideoTimeline
     private var trimEnd: Double = 0
     private var timeObserver: Any?
     private var isPlaying = false
+    private var playerState: NSKeyValueObservation?
     private var isMuted = false
     private var lastAudibleVolume: Float = 1
     private var pendingDeleteStart: Double?
@@ -187,17 +189,26 @@ final class VideoClipEditorController: NSObject, NSWindowDelegate, VideoTimeline
         positionLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)
         positionLabel.textColor = .secondaryLabelColor
 
-        let skipStart = transportButton("backward.end.fill", #selector(skipStart))
-        let back = transportButton("backward.fill", #selector(stepBack))
-        playButton = transportButton("play.fill", #selector(togglePlay))
-        let forward = transportButton("forward.fill", #selector(stepForward))
-        let skipEnd = transportButton("forward.end.fill", #selector(skipEnd))
+        let hint = NSTextField(labelWithString: L10n.t("Shift-drag marks a cut", "⇧ 拖曳可選取要刪的片段"))
+        hint.font = NSFont.systemFont(ofSize: 11)
+        hint.textColor = .secondaryLabelColor
+        hint.lineBreakMode = .byTruncatingTail
+        hint.toolTip = L10n.t("Right-drag or Shift-drag above to mark a part to delete",
+                              "在上方按右鍵（或 Shift）拖曳，可選取要刪的片段")
+        hint.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        volumeButton = transportButton("speaker.wave.2.fill", #selector(toggleMute))
+        let skipStart = transportButton("backward.end.fill", L10n.t("To the start", "回到開頭"), #selector(skipStart))
+        let back = transportButton("backward.fill", L10n.t("Back 2 seconds", "倒退 2 秒"), #selector(stepBack))
+        playButton = transportButton("play.fill", "", #selector(togglePlay))
+        showPlayState()
+        let forward = transportButton("forward.fill", L10n.t("Forward 2 seconds", "前進 2 秒"), #selector(stepForward))
+        let skipEnd = transportButton("forward.end.fill", L10n.t("To the end", "跳到結尾"), #selector(skipEnd))
+
+        volumeButton = transportButton("speaker.wave.2.fill", L10n.t("Mute", "靜音"), #selector(toggleMute))
         volumeButton.contentTintColor = .secondaryLabelColor
-        volumeButton.toolTip = L10n.t("Mute", "靜音")
         volumeSlider = NSSlider(value: 1, minValue: 0, maxValue: 1, target: self, action: #selector(volumeChanged))
         volumeSlider.widthAnchor.constraint(equalToConstant: 80).isActive = true
+        volumeSlider.setAccessibilityLabel(L10n.t("Volume", "音量"))
 
         // Centered transport controls; time on the left, volume on the right.
         let controls = NSStackView(views: [skipStart, back, playButton, forward, skipEnd])
@@ -211,7 +222,9 @@ final class VideoClipEditorController: NSObject, NSWindowDelegate, VideoTimeline
         controls.translatesAutoresizingMaskIntoConstraints = false
         positionLabel.translatesAutoresizingMaskIntoConstraints = false
         volume.translatesAutoresizingMaskIntoConstraints = false
+        hint.translatesAutoresizingMaskIntoConstraints = false
         transport.addSubview(positionLabel)
+        transport.addSubview(hint)
         transport.addSubview(controls)
         transport.addSubview(volume)
         content.addSubview(transport)
@@ -228,7 +241,7 @@ final class VideoClipEditorController: NSObject, NSWindowDelegate, VideoTimeline
         deleteButton.toolTip = L10n.t("Delete selected timeline region (Delete). Undo with Command-Z.",
                                       "刪除時間軸上選取的片段（Delete），可用 ⌘Z 復原。")
         deleteButton.isEnabled = false
-        let transitionLabel = NSTextField(labelWithString: L10n.t("Transition:", "轉場："))
+        let transitionLabel = NSTextField(labelWithString: L10n.t("Transition between clips:", "影片之間的轉場："))
         transitionLabel.textColor = .secondaryLabelColor
         transitionPopup = NSPopUpButton()
         transitionPopup.addItems(withTitles: Transition.allCases.map(\.title))
@@ -240,6 +253,7 @@ final class VideoClipEditorController: NSObject, NSWindowDelegate, VideoTimeline
         cancel.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: nil)
         cancel.imagePosition = .imageLeading
         let save = NSButton(title: L10n.t("Save…", "儲存…"), target: self, action: #selector(save))
+        saveButton = save
         save.bezelStyle = .rounded
         save.image = NSImage(systemSymbolName: "square.and.arrow.down", accessibilityDescription: nil)
         save.imagePosition = .imageLeading
@@ -266,6 +280,9 @@ final class VideoClipEditorController: NSObject, NSWindowDelegate, VideoTimeline
             transport.heightAnchor.constraint(equalToConstant: 32),
             positionLabel.leadingAnchor.constraint(equalTo: transport.leadingAnchor),
             positionLabel.centerYAnchor.constraint(equalTo: transport.centerYAnchor),
+            hint.leadingAnchor.constraint(equalTo: positionLabel.trailingAnchor, constant: 12),
+            hint.trailingAnchor.constraint(lessThanOrEqualTo: controls.leadingAnchor, constant: -12),
+            hint.centerYAnchor.constraint(equalTo: transport.centerYAnchor),
             controls.centerXAnchor.constraint(equalTo: transport.centerXAnchor),
             controls.centerYAnchor.constraint(equalTo: transport.centerYAnchor),
             volume.trailingAnchor.constraint(equalTo: transport.trailingAnchor),
@@ -288,15 +305,17 @@ final class VideoClipEditorController: NSObject, NSWindowDelegate, VideoTimeline
             TeachLensAppIcon.apply()
             NSApp.setActivationPolicy(.regular)
             TeachLensAppIcon.apply()
-            NSApp.activate(ignoringOtherApps: true)
+            FocusReturn.takeFocus()
             win.makeKeyAndOrderFront(nil)
         }
         syncTimeline()
     }
 
-    private func transportButton(_ symbol: String, _ action: Selector) -> NSButton {
+    private func transportButton(_ symbol: String, _ title: String, _ action: Selector) -> NSButton {
         let b = HoverButton(image: NSImage(systemSymbolName: symbol, accessibilityDescription: nil) ?? NSImage(),
                             target: self, action: action)
+        b.toolTip = title
+        b.setAccessibilityLabel(title)
         b.bezelStyle = .regularSquare
         b.isBordered = false
         b.contentTintColor = .labelColor
@@ -323,9 +342,23 @@ final class VideoClipEditorController: NSObject, NSWindowDelegate, VideoTimeline
         timeObserver = p.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 30), queue: .main) { [weak self] t in
             MainActor.assumeIsolated { self?.tick(t.seconds) }
         }
+        playerState = p.observe(\.timeControlStatus) { [weak self] _, _ in
+            Task { @MainActor in self?.followPlayer() }
+        }
         seek(trimStart)
         syncVolumeButton()
         syncTimeline()
+    }
+
+    /// The picture answers the space bar and media keys by itself. The button
+    /// shows what the player does, whoever started it.
+    private func followPlayer() {
+        guard let player else { return }
+        let playing = player.timeControlStatus != .paused
+        guard playing != isPlaying else { return }
+        isPlaying = playing
+        showPlayState()
+        if !playing, player.currentTime().seconds >= trimEnd - 0.05 { seek(trimStart) }
     }
 
     private func tick(_ pos: Double) {
@@ -362,11 +395,16 @@ final class VideoClipEditorController: NSObject, NSWindowDelegate, VideoTimeline
     private func play() {
         if (player?.currentTime().seconds ?? 0) >= trimEnd - 0.02 { seek(trimStart) }
         player?.play(); isPlaying = true
-        playButton.image = NSImage(systemSymbolName: "pause.fill", accessibilityDescription: nil)
+        showPlayState()
     }
     private func pause() {
         player?.pause(); isPlaying = false
-        playButton.image = NSImage(systemSymbolName: "play.fill", accessibilityDescription: nil)
+        showPlayState()
+    }
+    private func showPlayState() {
+        playButton?.image = NSImage(systemSymbolName: isPlaying ? "pause.fill" : "play.fill", accessibilityDescription: nil)
+        playButton?.toolTip = isPlaying ? L10n.t("Pause (Space)", "暫停（空白鍵）") : L10n.t("Play (Space)", "播放（空白鍵）")
+        playButton?.setAccessibilityLabel(isPlaying ? L10n.t("Pause", "暫停") : L10n.t("Play", "播放"))
     }
     @objc private func skipStart() { pause(); seek(trimStart) }
     @objc private func skipEnd() { pause(); seek(trimEnd) }
@@ -433,6 +471,10 @@ final class VideoClipEditorController: NSObject, NSWindowDelegate, VideoTimeline
             commitPendingDelete()
             return true
         }
+        if event.keyCode == 49, event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty {
+            if !event.isARepeat { togglePlay() }
+            return true
+        }
         return false
     }
 
@@ -488,6 +530,7 @@ final class VideoClipEditorController: NSObject, NSWindowDelegate, VideoTimeline
     }
 
     private func append(_ segment: ClipSegment) {
+        pushUndoSnapshot()
         segments.append(segment)
         joinTransitions.append(selectedTransition)
         joinKinds.append(.append)
@@ -565,7 +608,8 @@ final class VideoClipEditorController: NSObject, NSWindowDelegate, VideoTimeline
             let previous = pieces[index - 1]
             let current = pieces[index]
             if current.oldStart - previous.oldEnd > 0.001 {
-                joinTransitions.append(selectedTransition)
+                // A cut out of the middle of a sentence should not be noticed.
+                joinTransitions.append(.none)
                 joinKinds.append(.delete)
             } else if previous.index + 1 == current.index,
                       abs(previous.oldEnd - previous.segmentOldEnd) <= 0.001,
@@ -636,10 +680,38 @@ final class VideoClipEditorController: NSObject, NSWindowDelegate, VideoTimeline
             onSave?(originalURL)
             return
         }
+        setExporting(true)
         export { [weak self] url in
-            self?.closeWindow()
-            if let url { self?.onSave?(url) } else { self?.onCancel?() }
+            guard let self else { return }
+            self.setExporting(false)
+            guard let url else {
+                self.reportFailedExport()
+                return
+            }
+            // Closed while exporting: the recording was dealt with already.
+            guard let onSave = self.onSave else {
+                try? FileManager.default.removeItem(at: url)
+                return
+            }
+            self.closeWindow()
+            onSave(url)
         }
+    }
+
+    private func setExporting(_ exporting: Bool) {
+        saveButton?.isEnabled = !exporting
+        saveButton?.title = exporting ? L10n.t("Exporting…", "匯出中…") : L10n.t("Save…", "儲存…")
+    }
+
+    /// The editor stays open, so nothing is lost and the teacher can try again.
+    private func reportFailedExport() {
+        guard let window else { return }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = L10n.t("The edited video couldn’t be made", "剪輯後的影片匯出失敗")
+        alert.informativeText = L10n.t("Your recording is still here. Try again, or undo the edits to save the original.",
+                                       "原本的錄影還在。可以再試一次，或復原剪輯後直接儲存。")
+        alert.beginSheetModal(for: window)
     }
 
     private func canSaveOriginalWithoutExport() -> Bool {
@@ -654,6 +726,7 @@ final class VideoClipEditorController: NSObject, NSWindowDelegate, VideoTimeline
         tearDownPlayback()
         window = nil
         NSApp.setActivationPolicy(.accessory)
+        FocusReturn.giveBack()
         onCancel?(); onCancel = nil; onSave = nil
     }
 
@@ -662,6 +735,7 @@ final class VideoClipEditorController: NSObject, NSWindowDelegate, VideoTimeline
         window?.orderOut(nil)
         window = nil
         NSApp.setActivationPolicy(.accessory)
+        FocusReturn.giveBack()
     }
 
     private func tearDownPlayback() {
@@ -669,11 +743,12 @@ final class VideoClipEditorController: NSObject, NSWindowDelegate, VideoTimeline
             player?.removeTimeObserver(observer)
             timeObserver = nil
         }
+        playerState = nil
         player?.pause()
         playerView?.player = nil
         player = nil
         isPlaying = false
-        playButton?.image = NSImage(systemSymbolName: "play.fill", accessibilityDescription: nil)
+        showPlayState()
     }
 
     // MARK: - Composition
@@ -845,6 +920,16 @@ final class VideoClipEditorController: NSObject, NSWindowDelegate, VideoTimeline
         abs(lhs.seconds - rhs.seconds) <= 1.0 / 600.0
     }
 
+    /// Every clip brings its own sound tracks, and many players only play the
+    /// first one. Returns the video as it is when mixing fails.
+    private static func withOneSoundTrack(_ video: URL) async -> URL {
+        guard await SoundMixdown.isNeeded(for: video) else { return video }
+        let mixed = FileManager.default.temporaryDirectory.appendingPathComponent("TeachLens-edit-\(UUID().uuidString).mp4")
+        guard await SoundMixdown.write(video, to: mixed) else { return video }
+        try? FileManager.default.removeItem(at: video)
+        return mixed
+    }
+
     private func export(completion: @escaping (URL?) -> Void) {
         let built = buildComposition()
         let range = CMTimeRange(
@@ -864,7 +949,7 @@ final class VideoClipEditorController: NSObject, NSWindowDelegate, VideoTimeline
         nonisolated(unsafe) let cb = completion
         session.exportAsynchronously {
             let ok = unsafeSession.status == .completed
-            Task { @MainActor in cb(ok ? out : nil) }
+            Task { @MainActor in cb(ok ? await Self.withOneSoundTrack(out) : nil) }
         }
     }
 }

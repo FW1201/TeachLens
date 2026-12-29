@@ -97,6 +97,16 @@ enum KeyDisplayMap {
         return KeyDisplay(name.lowercased(), .other)
     }
 
+    /// Whether the key types a character on its own or with ⇧, which makes
+    /// "⇧A" typing rather than a shortcut.
+    static func typesText(_ name: String) -> Bool {
+        switch display(for: name).category {
+        case .letter, .digit, .punctuation: return true
+        case .numpad: return name != "KpReturn" && name != "KpClear"
+        default: return name == "Space"
+        }
+    }
+
     private static let digitSymbols: [String: String] = [
         "1": "!", "2": "@", "3": "#", "4": "$", "5": "%", "6": "^", "7": "&", "8": "*", "9": "(", "0": ")"
     ]
@@ -160,14 +170,14 @@ enum KeyDisplayMap {
             "Eisu": KeyDisplay("英数", .special),
             "Kana": KeyDisplay("かな", .special),
             // Mouse
-            KeyName.mouseLeft: KeyDisplay("left click", short: "click", sf: "computermouse.fill", .mouse),
-            KeyName.mouseRight: KeyDisplay("right click", short: "right", sf: "computermouse.fill", .mouse),
-            KeyName.mouseMiddle: KeyDisplay("middle click", short: "middle", sf: "computermouse.fill", .mouse),
-            KeyName.mouseBack: KeyDisplay("mouse back", short: "back", sf: "chevron.left.circle", .mouse),
-            KeyName.mouseForward: KeyDisplay("mouse forward", short: "forward", sf: "chevron.right.circle", .mouse),
-            KeyName.drag: KeyDisplay("drag", sf: "hand.draw", .mouse),
-            KeyName.scrollUp: KeyDisplay("scroll up", short: "scroll", sf: "arrow.up.circle", .mouse),
-            KeyName.scrollDown: KeyDisplay("scroll down", short: "scroll", sf: "arrow.down.circle", .mouse),
+            KeyName.mouseLeft: KeyDisplay(L10n.t("left click", "左鍵"), short: L10n.t("click", "左鍵"), sf: "computermouse.fill", .mouse),
+            KeyName.mouseRight: KeyDisplay(L10n.t("right click", "右鍵"), short: L10n.t("right", "右鍵"), sf: "computermouse.fill", .mouse),
+            KeyName.mouseMiddle: KeyDisplay(L10n.t("middle click", "中鍵"), short: L10n.t("middle", "中鍵"), sf: "computermouse.fill", .mouse),
+            KeyName.mouseBack: KeyDisplay(L10n.t("mouse back", "滑鼠上一頁"), short: L10n.t("back", "上一頁"), sf: "chevron.left.circle", .mouse),
+            KeyName.mouseForward: KeyDisplay(L10n.t("mouse forward", "滑鼠下一頁"), short: L10n.t("forward", "下一頁"), sf: "chevron.right.circle", .mouse),
+            KeyName.drag: KeyDisplay(L10n.t("drag", "拖曳"), sf: "hand.draw", .mouse),
+            KeyName.scrollUp: KeyDisplay(L10n.t("scroll up", "向上捲動"), short: L10n.t("scroll", "捲動"), sf: "arrow.up.circle", .mouse),
+            KeyName.scrollDown: KeyDisplay(L10n.t("scroll down", "向下捲動"), short: L10n.t("scroll", "捲動"), sf: "arrow.down.circle", .mouse),
         ]
         for digit in 0...9 {
             let d = String(digit)

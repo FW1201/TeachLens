@@ -120,6 +120,26 @@ struct CourseModeStore {
         nonmutating set { defaults.set(newValue, forKey: Self.currentKey) }
     }
 
+    /// Adds imported modes to the teacher's own. One that is already there, or
+    /// a built-in mode from a file of an earlier version, is left out.
+    static func merge(_ imported: [CourseMode], into existing: [CourseMode]) -> (modes: [CourseMode], added: Int) {
+        func same(_ a: CourseMode, _ b: CourseMode, name: Bool) -> Bool {
+            var copy = a
+            copy.id = b.id
+            if !name { copy.name = b.name }
+            return copy == b
+        }
+        var modes = existing
+        for var mode in imported {
+            if CourseMode.builtIns.contains(where: { same(mode, $0, name: false) })
+                || modes.contains(where: { same(mode, $0, name: true) }) { continue }
+            // The same mode, changed since: keep both.
+            if modes.contains(where: { $0.id == mode.id }) { mode.id = "custom-" + UUID().uuidString }
+            modes.append(mode)
+        }
+        return (modes, modes.count - existing.count)
+    }
+
     static func encode(_ modes: [CourseMode]) throws -> Data {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -150,15 +170,27 @@ final class CourseModeController: NSObject, NSMenuItemValidation {
     private let store: CourseModeStore
     private let keystrokes: KeystrokeController
     private let spotlight: SpotlightController
-    private(set) var customModes: [CourseMode]
-    private(set) var currentModeID: String?
+    private(set) var customModes: [CourseMode] {
+        didSet { if customModes != oldValue { TeachingState.changed() } }
+    }
+    private(set) var currentModeID: String? {
+        didSet { if currentModeID != oldValue { TeachingState.changed() } }
+    }
 
     /// Hooks for features owned elsewhere.
-    var setCaptions: ((Bool) -> Void)?
+    /// The second value: whether to explain a missing permission in a dialog.
+    var setCaptions: ((Bool, Bool) -> Void)?
     var captionsEnabled: (() -> Bool)?
     var startBreakTimer: (() -> Void)?
     var setToolbar: ((Bool) -> Void)?
     var toolbarVisible: (() -> Bool)?
+    /// "Hide overlays" is on: a mode is set up, but nothing appears yet.
+    var overlaysHidden: (() -> Bool)?
+    /// Asks before a mode shows everything the teacher types; replaced in tests.
+    var confirmEveryKey: () -> Bool = {
+        UserDefaults.standard.bool(forKey: KeystrokeController.everyKeyConfirmedKey)
+            || KeystrokeController.confirmEveryKey(decline: L10n.t("Shortcuts Only", "只顯示快捷鍵"))
+    }
 
     init(keystrokes: KeystrokeController, spotlight: SpotlightController, store: CourseModeStore = CourseModeStore()) {
         self.store = store
@@ -211,8 +243,22 @@ final class CourseModeController: NSObject, NSMenuItemValidation {
         restorePoint = nil
     }
 
+    /// The teacher picked this mode. The first one that shows every key asks
+    /// first; "Shortcuts Only" uses the mode without that.
+    func choose(_ mode: CourseMode, showToast: Bool = true) {
+        apply(confirmed(mode), showToast: showToast)
+    }
+
+    private func confirmed(_ mode: CourseMode) -> CourseMode {
+        guard mode.keystrokes, mode.keystrokeFilter == .none,
+              !(keystrokes.settings.enabled && keystrokes.settings.filter == .none), !confirmEveryKey() else { return mode }
+        var quieter = mode
+        quieter.keystrokeFilter = .modifiers
+        return quieter
+    }
+
     func apply(_ mode: CourseMode, showToast: Bool = true) {
-        keystrokes.update {
+        keystrokes.update(keepingHidden: true) {
             $0.enabled = mode.keystrokes
             $0.filter = mode.keystrokeFilter
             $0.showHistory = mode.keystrokeHistory
@@ -223,7 +269,7 @@ final class CourseModeController: NSObject, NSMenuItemValidation {
         if let showToolbar = mode.showToolbar { setToolbar?(showToolbar) }
         spotlight.setSpotlight(mode.spotlight)
         spotlight.update { $0.highlightEnabled = mode.cursorHighlight }
-        setCaptions?(mode.captions)
+        setCaptions?(mode.captions, showToast)
         if mode.startBreakTimer {
             startBreakTimer?()
         }
@@ -277,7 +323,7 @@ final class CourseModeController: NSObject, NSMenuItemValidation {
             (L10n.t("Save Current Setup as Mode…", "將目前設定存成模式…"), #selector(saveCurrent)),
             (L10n.t("Import Modes…", "匯入模式…"), #selector(importModes)),
             (L10n.t("Export Modes…", "匯出模式…"), #selector(exportModes)),
-            (L10n.t("Remove Custom Modes", "移除自訂模式"), #selector(removeCustomModes)),
+            (L10n.t("Remove Custom Modes…", "移除自訂模式…"), #selector(removeCustomModes)),
         ] {
             let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
             item.target = self
@@ -296,26 +342,32 @@ final class CourseModeController: NSObject, NSMenuItemValidation {
     @objc private func applyFromMenu(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? String,
               let mode = allModes.first(where: { $0.id == id }) else { return }
-        apply(mode)
+        choose(mode)
     }
 
     @objc func saveCurrent() {
         let alert = NSAlert()
         alert.messageText = L10n.t("Save current setup as a course mode", "將目前設定存成課程模式")
-        alert.informativeText = L10n.t(
-            "Keystrokes, spotlight, cursor highlight and captions are saved as they are now.",
-            "會記錄目前的按鍵顯示、聚光燈、游標強調和字幕狀態。"
+        let details = L10n.t(
+            "Remembers what is on now: keystrokes (which keys, size, place, recent shortcuts, the students’ computers), spotlight, cursor ring, captions and the floating toolbar.",
+            "會記住現在的狀態：按鍵顯示（顯示哪些鍵、大小、位置、最近的快捷鍵、學生的電腦）、聚光燈、游標光圈、字幕、圖形工具列。"
         )
+        alert.informativeText = details
         let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
         field.placeholderString = L10n.t("Mode name", "模式名稱")
         alert.accessoryView = field
         alert.addButton(withTitle: L10n.t("Save", "儲存"))
         alert.addButton(withTitle: L10n.t("Cancel", "取消"))
-        NSApp.activate(ignoringOtherApps: true)
+        FocusReturn.takeFocus()
+        defer { FocusReturn.giveBack() }
         alert.window.initialFirstResponder = field
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-        let name = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty else { return }
+        var name = ""
+        while name.isEmpty {
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+            name = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            alert.informativeText = L10n.t("Type a name first, so you can find the mode in the menu.\n\n",
+                                           "請先輸入名稱，之後才能在選單裡找到這個模式。\n\n") + details
+        }
         let mode = snapshot(name: name)
         addCustom(mode)
         currentModeID = mode.id
@@ -327,13 +379,17 @@ final class CourseModeController: NSObject, NSMenuItemValidation {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.json]
         panel.allowsMultipleSelection = false
-        NSApp.activate(ignoringOtherApps: true)
+        FocusReturn.takeFocus()
+        defer { FocusReturn.giveBack() }
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
-            let modes = try CourseModeStore.decode(Data(contentsOf: url))
-            customModes.append(contentsOf: modes)
+            let imported = try CourseModeStore.decode(Data(contentsOf: url))
+            let merged = CourseModeStore.merge(imported, into: customModes)
+            customModes = merged.modes
             store.saveCustomModes(customModes)
             rebuildMenu()
+            GlassToast.shared.show(symbol: "square.and.arrow.down", title: Self.importResult(merged.added),
+                                   message: Self.importDetail(skipped: imported.count - merged.added))
         } catch {
             let alert = NSAlert()
             alert.messageText = L10n.t("Couldn’t import course modes", "無法匯入課程模式")
@@ -345,14 +401,32 @@ final class CourseModeController: NSObject, NSMenuItemValidation {
         }
     }
 
+    static func importResult(_ added: Int) -> String {
+        switch added {
+        case 0: return L10n.t("No new modes", "沒有新的模式")
+        case 1: return L10n.t("1 mode imported", "已匯入 1 個模式")
+        default: return L10n.t("\(added) modes imported", "已匯入 \(added) 個模式")
+        }
+    }
+
+    static func importDetail(skipped: Int) -> String? {
+        switch skipped {
+        case ...0: return nil
+        case 1: return L10n.t("1 was already there and was left out.", "1 個已經有了，沒有重複加入。")
+        default: return L10n.t("\(skipped) were already there and were left out.", "\(skipped) 個已經有了，沒有重複加入。")
+        }
+    }
+
     @objc func exportModes() {
+        guard !customModes.isEmpty else { return }
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.json]
         panel.nameFieldStringValue = "TeachLens Course Modes.json"
-        NSApp.activate(ignoringOtherApps: true)
+        FocusReturn.takeFocus()
+        defer { FocusReturn.giveBack() }
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
-            try CourseModeStore.encode(allModes).write(to: url)
+            try CourseModeStore.encode(customModes).write(to: url)
             ExportFeedback.saved(url)
         } catch {
             ExportFeedback.failed(error)
@@ -360,6 +434,26 @@ final class CourseModeController: NSObject, NSMenuItemValidation {
     }
 
     @objc func removeCustomModes() {
+        guard !customModes.isEmpty else { return }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = customModes.count == 1
+            ? L10n.t("Remove your custom mode?", "要移除自訂模式嗎？")
+            : L10n.t("Remove your \(customModes.count) custom modes?", "要移除 \(customModes.count) 個自訂模式嗎？")
+        let names = customModes.prefix(6).map(\.name).joined(separator: L10n.t(", ", "、")) + (customModes.count > 6 ? "…" : "")
+        alert.informativeText = L10n.t("\(names)\n\nThis can’t be undone. Export them first to keep a copy.",
+                                       "\(names)\n\n移除後無法復原。想保留的話，請先匯出。")
+        let remove = alert.addButton(withTitle: L10n.t("Remove", "移除"))
+        remove.hasDestructiveAction = true
+        remove.keyEquivalent = ""
+        alert.addButton(withTitle: L10n.t("Cancel", "取消")).keyEquivalent = "\r"
+        FocusReturn.takeFocus()
+        defer { FocusReturn.giveBack() }
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        eraseCustomModes()
+    }
+
+    func eraseCustomModes() {
         customModes = []
         store.saveCustomModes([])
         if let id = currentModeID, !CourseMode.builtInIDs.contains(id) {
@@ -372,7 +466,7 @@ final class CourseModeController: NSObject, NSMenuItemValidation {
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         if menuItem.action == #selector(applyFromMenu(_:)) {
             menuItem.state = (menuItem.representedObject as? String) == currentModeID ? .on : .off
-        } else if menuItem.action == #selector(removeCustomModes) {
+        } else if menuItem.action == #selector(removeCustomModes) || menuItem.action == #selector(exportModes) {
             return !customModes.isEmpty
         }
         return true
@@ -382,6 +476,8 @@ final class CourseModeController: NSObject, NSMenuItemValidation {
 
     private func showToast(_ mode: CourseMode) {
         GlassToast.shared.show(symbol: mode.symbol, title: mode.name,
-                               message: L10n.t("Course mode applied", "已套用課程模式"))
+                               message: overlaysHidden?() == true
+                                   ? L10n.t("Applied. Overlays are still hidden.", "已套用。畫面提示仍在隱藏中。")
+                                   : L10n.t("Course mode applied", "已套用課程模式"))
     }
 }

@@ -61,8 +61,17 @@ final class TestCenter: ObservableObject {
         case .snipOcr: return L10n.t("Text Recognition", "文字辨識")
         case .startPanorama: return L10n.t("Panorama", "長截圖")
         case .toggleRecording(let region): return region ? L10n.t("Record Region", "錄製區域") : L10n.t("Record Screen", "錄製全螢幕")
+        case .togglePauseRecording: return L10n.t("Pause Recording", "暫停錄影")
+        case .toggleLiveInk: return L10n.t("Draw on Live Screen", "即時標註")
+        case .toggleClass: return L10n.t("Start/End Class", "開始上課／下課")
         case .toggleBreakTimer: return L10n.t("Break Timer", "休息計時器")
-        case .toggleDemoMirror: return "DemoMirror"
+        case .toggleCountdown: return L10n.t("Class Countdown", "課堂倒數")
+        case .toggleHideOverlays: return L10n.t("Hide Overlays", "隱藏所有畫面提示")
+        case .toggleDemoMirror: return L10n.t("Mirror Window", "鏡像視窗")
+        #if !TEACHLENS_APP_STORE
+        case .startDemoType: return L10n.t("Auto Typing", "自動打字")
+        case .resetDemoType: return L10n.t("Auto Typing: Back One Snippet", "自動打字：回到上一段")
+        #endif
         case .toggleKeystrokes: return L10n.t("Show Keystrokes", "顯示按鍵")
         case .toggleSpotlight: return L10n.t("Spotlight", "聚光燈")
         case .toggleCaptions: return L10n.t("Live Captions", "即時字幕")
@@ -87,7 +96,7 @@ final class TestCenter: ObservableObject {
         case .denied: speech = .missing
         case .notDetermined: speech = .notAsked
         }
-        permissions = [
+        var checks = [
             PermissionCheck(id: "screen", title: L10n.t("Screen Recording", "螢幕錄製"),
                             purpose: L10n.t("Zoom, snip, record, whiteboard screenshots", "放大、截圖、錄影、白板插入截圖"),
                             state: permissionService.currentState().screenCapture.isGranted ? .granted : .missing,
@@ -106,7 +115,17 @@ final class TestCenter: ObservableObject {
                             purpose: L10n.t("Webcam picture-in-picture in recordings", "錄影時的相機子母畫面"),
                             state: state(permissionService.cameraStatus()), needsRelaunch: false),
         ]
+        #if !TEACHLENS_APP_STORE
+        checks.append(PermissionCheck(
+            id: "accessibility", title: L10n.t("\(AccessibilityPermission.title()) (optional)", "\(AccessibilityPermission.title())（選用）"),
+            purpose: L10n.t("Auto Typing", "自動打字"),
+            state: AccessibilityPermission.isGranted ? .granted : .notAsked, needsRelaunch: true))
+        #endif
+        if checks != permissions { permissions = checks }
     }
+
+    /// Not needed for a normal class, so the welcome guide leaves them out.
+    static let optionalPermissions: Set<String> = ["camera", "accessibility"]
 
     func fix(_ check: PermissionCheck) {
         let refresh: @MainActor @Sendable () -> Void = { [weak self] in self?.refreshPermissions() }
@@ -133,6 +152,8 @@ final class TestCenter: ObservableObject {
             } else {
                 permissionService.openCameraSettings()
             }
+        case "accessibility":
+            if !AccessibilityPermission.request() { AccessibilityPermission.openSettings() }
         default:
             break
         }

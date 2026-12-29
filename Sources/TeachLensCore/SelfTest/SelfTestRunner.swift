@@ -27,10 +27,21 @@ private final class FlippedBackgroundHostView: NSView {
 
 @MainActor
 public enum SelfTestRunner {
+    /// The tests that wait for the system, run after `run()`.
+    public static func runAsync() async throws {
+        try await CaptureSelfTests.runAsync()
+        try await RecordingSelfTests.runAsync()
+    }
+
     public static func run() throws {
         try testAppInfoVersionResolution()
         try KeystrokeSelfTests.run()
         try TeachingSelfTests.run()
+        try InputMathSelfTests.run()
+        try TimingSelfTests.run()
+        try DrawingSelfTests.run()
+        try CaptureSelfTests.run()
+        try RecordingSelfTests.run()
         try testViewportClampsZoom()
         try testViewportZoomAnimation()
         try testZoomAnimationTimingAndEndpoints()
@@ -53,6 +64,7 @@ public enum SelfTestRunner {
         try testDemoTypeSettingsRoundTrip()
         try testDemoTypeScriptCleaningAndTokens()
         try testDemoTypeScriptDecoding()
+        try testDemoTypeSegments()
         try testDemoTypeConfiguredFileIgnoresPasteboard()
         try testDemoTypePauseBounds()
         try testDemoTypeUnicodeEncoding()
@@ -68,7 +80,7 @@ public enum SelfTestRunner {
         try testClipTransitionUpdatesOnChange()
         try testWebcamOverlayDragOrigin()
         try testTrimSavePreservesOriginal()
-        try testSettingsWindowStaysOnTop()
+        try testShortcutCapture()
         try testZoomAndLiveZoomAreSeparateTabs()
         try testDistributionSpecificSettingsTabs()
         try testSettingsPaneSymbolsResolve()
@@ -86,12 +98,17 @@ public enum SelfTestRunner {
         try testPanoramaFixedHeaderSuppression()
         try testPanoramaFooterDoesNotAttractSmallShift()
         try testPanoramaFixedFooterSuppression()
+        try testPanoramaPaleFooterEdge(bar: 18, edge: 6)
+        // A region that just touches a pale scroll bar, and one with all of it.
+        try testPanoramaPaleFooterEdge(bar: 0, edge: 4)
+        try testPanoramaPaleFooterEdge(bar: 0, edge: 30)
         try testPanoramaSkipsRepeatedCaptures()
         try testPanoramaRejectsStationaryRepaintShift()
         try testPanoramaKeepsScrollBesideStaticContent()
         try testPanoramaSparseTallContentStitches()
         try testPanoramaStartupAxisRejectsHorizontalAlias()
         try testPanoramaLockedAxisRejectsShortFallback()
+        try testPanoramaKeepsWholePageOfText()
     }
 
     private static func testAppInfoVersionResolution() throws {
@@ -325,6 +342,11 @@ public enum SelfTestRunner {
         try expect(controller.annotationSnapshot.count == 1, "Expected one annotation after undo")
         controller.clear()
         try expect(controller.annotationSnapshot.isEmpty, "Expected no annotations after clear")
+        controller.undo()
+        try expect(controller.annotationSnapshot.count == 1, "Undo after clear should bring the drawing back")
+        controller.undo()
+        controller.undo()
+        try expect(controller.annotationSnapshot.isEmpty, "Undo should bring a cleared drawing back only once")
     }
 
     private static func testTypingAnnotations() throws {
@@ -652,6 +674,16 @@ public enum SelfTestRunner {
         ], "Unexpected DemoType tokens: \(tokens)")
     }
 
+    /// The notice counts the snippets the way typing stops at them.
+    private static func testDemoTypeSegments() throws {
+        let previous = L10n.forcedLanguage
+        L10n.forcedLanguage = "en"
+        defer { L10n.forcedLanguage = previous }
+        let three = DemoTypeController.segmentTextsForTesting("one[end]two [x] [paste]a[end]b[/paste][END]three[end]\n")
+        try expect(three == ["Snippet 1 of 3", "Snippet 2 of 3", "Snippet 3 of 3"], "Unexpected snippets: \(three)")
+        try expect(DemoTypeController.segmentTextsForTesting("no marker") == [nil], "A plain script has no snippets to count")
+    }
+
     private static func testDemoTypeScriptDecoding() throws {
         try expect(DemoTypeController.decodeForTesting(Data([0xEF, 0xBB, 0xBF]) + Data("utf8".utf8)) == "utf8", "Expected UTF-8 BOM DemoType text")
         try expect(DemoTypeController.decodeForTesting(Data([0xFF, 0xFE, 0x6C, 0x00, 0x65, 0x00])) == "le", "Expected UTF-16LE DemoType text")
@@ -721,6 +753,12 @@ public enum SelfTestRunner {
         try expect(eventUnits.count == 25, "Expected one DemoType event per Unicode scalar")
         try expect(eventUnits.allSatisfy { $0.count <= 2 }, "Expected every DemoType event to remain below the CoreGraphics UTF-16 limit")
         try expect(eventUnits.flatMap { $0 } == Array(longGrapheme.utf16), "Expected scalar-sized DemoType events to preserve the complete grapheme")
+        // A paste must not turn the text after it into ⌘ shortcuts.
+        let held = CGEventSource(stateID: .privateState)
+        let paste = CGEvent(keyboardEventSource: held, virtualKey: 9, keyDown: true)
+        paste?.flags = .maskCommand
+        let typed = DemoTypeController.plainKey(0, down: true, source: held)
+        try expect(typed != nil && typed?.flags.contains(.maskCommand) == false, "Expected DemoType text to be typed without modifiers")
     }
 
     private static func testDemoTypeTypingDelayRange() throws {
@@ -877,7 +915,7 @@ public enum SelfTestRunner {
     }
 
     /// The menu-bar menu broadly follows the Windows ZoomIt tray order (Options
-    /// first, modes, then Check Permissions and Quit), with Panorama as a
+    /// first, modes, then Quit), with Panorama as a
     /// macOS-only extra after Record and the Break Timer placed below Panorama
     /// Capture.
     private static func testStatusMenuOrderMatchesWindows() throws {
@@ -898,8 +936,7 @@ public enum SelfTestRunner {
             "Record Screen",    // Record
             "Panorama Capture", // macOS-only, after Record
             "Break Timer",      // moved below Panorama Capture
-            "Check Permissions",
-            "Quit"
+            "Quit TeachLens"
         ]
 
         let positions = expectedOrder.map { titles.firstIndex(of: $0) }
@@ -921,7 +958,7 @@ public enum SelfTestRunner {
 
         // Options must be first and Quit last, as on Windows.
         try expect(titles.first == "Settings…", "Expected Options/Settings to be the first menu item")
-        try expect(titles.last == "Quit", "Expected Quit to be the last menu item")
+        try expect(titles.last == "Quit TeachLens", "Expected Quit to be the last menu item")
     }
 
     /// Changing the clip transition popup from Fade to Black to Fade to White
@@ -985,21 +1022,25 @@ public enum SelfTestRunner {
                    "Expected an edited trim save to move the exported temp file")
     }
 
-    /// The Settings dialog must stay on top like the Windows Options dialog so
-    /// it can't get hidden behind other windows (which would leave TeachLens's
-    /// hotkeys suspended and the app apparently unresponsive).
-    private static func testSettingsWindowStaysOnTop() throws {
-        let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 100, height: 100),
-            styleMask: [.titled, .closable],
-            backing: .buffered,
-            defer: true
-        )
-        // Sanity: a normal window is at the normal level and hides on deactivate
-        // is off by default; ensure our configuration changes the level.
-        SettingsWindowController.configureAlwaysOnTop(window)
-        try expect(window.level == .floating, "Expected settings window to float above other windows")
-        try expect(window.hidesOnDeactivate == false, "Expected settings window not to hide when the app deactivates")
+    /// While a shortcut is being set, the other shortcuts pause. They must come
+    /// back however the recording ends, and only one recorder may listen.
+    private static func testShortcutCapture() throws {
+        let previous = ShortcutCapture.onChange
+        defer { ShortcutCapture.onChange = previous }
+        var paused: [Bool] = []
+        ShortcutCapture.onChange = { paused.append($0) }
+        var cancelled = 0
+        ShortcutCapture.begin { cancelled += 1 }
+        try expect(ShortcutCapture.isActive && paused == [true], "Expected the shortcuts to pause, got \(paused)")
+        ShortcutCapture.begin {}
+        try expect(cancelled == 1, "Expected a second recorder to end the first")
+        ShortcutCapture.stop()
+        try expect(!ShortcutCapture.isActive && paused.last == false, "Expected the shortcuts back, got \(paused)")
+        let count = paused.count
+        ShortcutCapture.stop()
+        try expect(paused.count == count, "Expected a second stop to do nothing")
+        try expect(KeystrokeSettingsPane.scaleText(1.25) == "1.25" && KeystrokeSettingsPane.scaleText(1) == "1",
+                   "Expected sizes with their real decimals")
     }
 
     /// The Options dialog lists its panes in a sidebar, which needs a
@@ -1365,6 +1406,67 @@ public enum SelfTestRunner {
                    "Expected keep-first vertical seams (no blended intermediates); \(blendedPixels)/\(checked) blended")
     }
 
+    /// Lines of text at a fixed distance, scrolled slowly, in steps and with a
+    /// slow end: every row of the page must be there once, from the very top to
+    /// the very bottom. Slow steps used to repeat a line, and the first step was
+    /// always left out.
+    private static func testPanoramaKeepsWholePageOfText() throws {
+        let width = 160, frameHeight = 200, lineHeight = 40, headerRows = 24
+        func shade(_ x: Int, _ docY: Int) -> UInt8 {
+            guard docY % lineHeight < 18 else { return 250 }
+            var hash = UInt32(x / 4) &* 747_796_405 &+ UInt32(docY / lineHeight) &* 2_891_336_453 &+ UInt32(docY % lineHeight / 5) &* 97
+            hash = ((hash >> ((hash >> 28) + 4)) ^ hash) &* 277_803_737
+            return (hash >> 22) & 3 == 0 ? 30 : 250
+        }
+        func makeFrame(topRow: Int, header: Bool) -> PanoramaStitcher.Frame {
+            var pixels = [UInt8](repeating: 255, count: width * frameHeight * 4)
+            for y in 0..<frameHeight {
+                for x in 0..<width {
+                    let value = header && y < headerRows ? UInt8(90 + (x * 7 + y * 3) % 40) : shade(x, topRow + y)
+                    let i = (y * width + x) * 4
+                    for channel in 0..<3 { pixels[i + channel] = value }
+                }
+            }
+            return PanoramaStitcher.Frame(width: width, height: frameHeight, pixels: pixels)
+        }
+        let scrolls: [(name: String, steps: [Int])] = [
+            ("slow", Array(repeating: 7, count: 24)),
+            ("one notch at a time", Array(repeating: 50, count: 13)),
+            ("slowing down", Array(repeating: [44, 30, 19, 11, 6, 3], count: 3).flatMap { $0 })
+        ]
+        for scroll in scrolls {
+            for header in [false, true] {
+                var top = 0
+                var all = [makeFrame(topRow: 0, header: header)]
+                for step in scroll.steps {
+                    top += step
+                    all.append(makeFrame(topRow: top, header: header))
+                }
+                // The same thinning as while capturing.
+                var kept: [PanoramaStitcher.Frame] = []
+                for frame in all {
+                    if kept.count >= 2, PanoramaStitcher.isRedundant(kept[kept.count - 1], between: kept[kept.count - 2], and: frame) {
+                        kept[kept.count - 1] = frame
+                    } else {
+                        kept.append(frame)
+                    }
+                }
+                if scroll.name == "slow" { try expect(kept.count < all.count / 3, "Expected slow scrolling to keep few pictures, kept \(kept.count) of \(all.count)") }
+                for frames in [all, kept] {
+                    let title = "\(scroll.name)\(header ? ", fixed header" : ""), \(frames.count) pictures"
+                    guard let page = PanoramaStitcher.stitch(frames: frames) else { throw SelfTestError.failure("Nothing stitched: \(title)") }
+                    try expect(page.height == top + frameHeight, "Expected the whole page (\(top + frameHeight) rows), got \(page.height): \(title)")
+                    let firstRow = header ? headerRows : 0
+                    let wrong = (firstRow..<page.height).filter { y in
+                        stride(from: 0, to: width, by: 6).contains { abs(Int(page.pixels[(y * width + $0) * 4]) - Int(shade($0, y))) > 40 }
+                    }
+                    // The seam blends up to three rows; nothing may repeat or go missing.
+                    try expect(wrong.count <= page.height / 50, "\(wrong.count) wrong rows of \(page.height): \(title)")
+                }
+            }
+        }
+    }
+
     /// Captures often start before scrolling: a tiny pre-scroll jitter (mouse
     /// move, caret) can look like a small upward shift, then the page scrolls
     /// down for real. The stitcher must not commit to the wrong direction and
@@ -1622,6 +1724,34 @@ public enum SelfTestRunner {
     /// Sticky bottom controls should be locked to the final viewport only. If
     /// earlier frame footers are composited, their toolbar pixels appear as
     /// repeated bands through the document body.
+    /// A light grey bar with a fainter edge above it, as at the bottom of many
+    /// windows: the edge must not stay behind as a line at every seam.
+    private static func testPanoramaPaleFooterEdge(bar: Int, edge: Int) throws {
+        let width = 320, height = 240, step = 44, count = 8
+        func page(_ x: Int, _ y: Int) -> UInt8 {
+            let hash = (UInt32(x / 4) &* 747_796_405) ^ (UInt32(y / 2) &* 2_891_336_453)
+            return x < 40 && y % 24 < 14 && (hash >> 13) % 3 == 0 ? 30 : 255
+        }
+        let frames = (0..<count).map { k -> PanoramaStitcher.Frame in
+            var pixels = [UInt8](repeating: 255, count: width * height * 4)
+            for y in 0..<height {
+                for x in 0..<width {
+                    let value: UInt8 = y >= height - bar ? 229 : y >= height - bar - edge ? 241 : page(x, y + k * step)
+                    for channel in 0..<3 { pixels[(y * width + x) * 4 + channel] = value }
+                }
+            }
+            return PanoramaStitcher.Frame(width: width, height: height, pixels: pixels)
+        }
+        guard let stitched = PanoramaStitcher.stitch(frames: frames) else {
+            throw SelfTestError.failure("Panorama with a pale footer returned no image")
+        }
+        let faint = (0..<(stitched.height - bar - edge)).filter { y in
+            (0..<width).allSatisfy { stitched.pixels[(y * width + $0) * 4] == 241 }
+        }
+        try expect(stitched.height == height + step * (count - 1) && faint.isEmpty,
+                   "Expected no line from the footer's edge (\(bar) + \(edge) rows) at the seams, height \(stitched.height), lines at \(faint)")
+    }
+
     private static func testPanoramaFixedFooterSuppression() throws {
         let width = 320
         let frameHeight = 240

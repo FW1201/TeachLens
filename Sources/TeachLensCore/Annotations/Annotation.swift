@@ -1,6 +1,6 @@
 import AppKit
 
-enum AnnotationTool: Equatable {
+enum AnnotationTool: String, Equatable {
     case pen
     case line
     case rectangle
@@ -35,14 +35,14 @@ enum AnnotationColor: String, CaseIterable, Equatable {
 
     var displayName: String {
         switch self {
-        case .red: "Red"
-        case .green: "Green"
-        case .blue: "Blue"
-        case .yellow: "Yellow"
-        case .orange: "Orange"
-        case .pink: "Pink"
-        case .white: "White"
-        case .black: "Black"
+        case .red: L10n.t("Red", "紅")
+        case .green: L10n.t("Green", "綠")
+        case .blue: L10n.t("Blue", "藍")
+        case .yellow: L10n.t("Yellow", "黃")
+        case .orange: L10n.t("Orange", "橘")
+        case .pink: L10n.t("Pink", "粉紅")
+        case .white: L10n.t("White", "白")
+        case .black: L10n.t("Black", "黑")
         }
     }
 }
@@ -67,4 +67,26 @@ struct Annotation: Equatable {
     var fontSize: CGFloat = 36
     var fontName: String = ""
     var rightAligned: Bool = false
+}
+
+/// The tool and colour the teacher drew with last, so the next drawing starts
+/// with the same pen. The width is kept in the settings (`rootPenWidth`).
+struct PenMemory: Equatable {
+    static let toolKey = "penTool"
+    static let colorKey = "penColor"
+
+    var tool: AnnotationTool = .pen
+    var color: AnnotationColor = AnnotationStyle.default.color
+
+    static func load(_ defaults: UserDefaults = .standard) -> PenMemory {
+        var memory = PenMemory()
+        if let tool = defaults.string(forKey: toolKey).flatMap(AnnotationTool.init(rawValue:)), tool != .text { memory.tool = tool }
+        if let color = defaults.string(forKey: colorKey).flatMap(AnnotationColor.init(rawValue:)) { memory.color = color }
+        return memory
+    }
+
+    func save(_ defaults: UserDefaults = .standard) {
+        defaults.set(tool.rawValue, forKey: Self.toolKey)
+        defaults.set(color.rawValue, forKey: Self.colorKey)
+    }
 }

@@ -20,7 +20,7 @@ enum GraphicalToolsLayout {
     static let columnGap: CGFloat = 5
     static let columnPadding: CGFloat = 20
     static let rowSpacing: CGFloat = 10
-    /// The "students can't see this" marker row under the tools.
+    /// The "left out of recordings" marker row under the tools.
     static let markerHeight: CGFloat = 24
 
     static func width(scale: CGFloat) -> CGFloat { width * scale }
@@ -94,7 +94,7 @@ enum ToolbarSize: String, CaseIterable, Identifiable, Sendable {
 /// ones (six by default) and keeps the rest in "More".
 enum ToolbarTool: String, CaseIterable, Identifiable, Sendable {
     // Listed from the launcher upward.
-    case courseModes, keystrokes, spotlight, zoom, draw, whiteboard, captions, breakTimer, screenshot, record
+    case courseModes, keystrokes, spotlight, zoom, draw, liveDraw, whiteboard, captions, breakTimer, screenshot, clipboard, record
 
     var id: String { rawValue }
 
@@ -107,10 +107,12 @@ enum ToolbarTool: String, CaseIterable, Identifiable, Sendable {
         case .spotlight: return L10n.t("Spotlight", "聚光燈")
         case .zoom: return L10n.t("Zoom", "放大")
         case .draw: return L10n.t("Draw", "畫筆")
+        case .liveDraw: return L10n.t("Draw on Live Screen", "即時標註")
         case .whiteboard: return L10n.t("Whiteboard", "白板")
         case .captions: return L10n.t("Captions", "字幕")
         case .breakTimer: return L10n.t("Timers", "計時")
         case .screenshot: return L10n.t("Screenshot", "截圖")
+        case .clipboard: return L10n.t("Clipboard", "剪貼簿")
         case .record: return L10n.t("Record", "錄影")
         }
     }
@@ -122,10 +124,12 @@ enum ToolbarTool: String, CaseIterable, Identifiable, Sendable {
         case .spotlight: return "lightbulb"
         case .zoom: return "magnifyingglass"
         case .draw: return "pencil.tip"
+        case .liveDraw: return "scribble.variable"
         case .whiteboard: return "rectangle.and.pencil.and.ellipsis"
         case .captions: return "captions.bubble"
         case .breakTimer: return "timer"
         case .screenshot: return "camera.viewfinder"
+        case .clipboard: return "doc.on.clipboard"
         case .record: return "record.circle"
         }
     }
@@ -137,6 +141,7 @@ enum ToolbarTool: String, CaseIterable, Identifiable, Sendable {
         case .spotlight: return .yellow
         case .captions: return .purple
         case .whiteboard: return .green
+        case .liveDraw: return .orange
         case .record: return .red
         default: return .gray
         }
@@ -154,11 +159,22 @@ final class GraphicalTools: ObservableObject {
 
     @Published private(set) var expanded = false
     @Published var recording = false {
-        didSet { refreshState() }
+        didSet {
+            if !recording { recordingPaused = false }
+            refreshState()
+            // The open column has one icon more while recording (Pause).
+            if recording != oldValue, let panel { place(at: panel.frame.origin) }
+        }
     }
-    /// Which toggle tools are currently on; refreshed on open, after a tool
-    /// runs, and every couple of seconds while the launcher is visible (so the
-    /// status dots follow shortcuts used elsewhere).
+    @Published var recordingPaused = false
+    /// How long the class has been going on; nil outside a class.
+    @Published var classMinutes: Int?
+    @Published private(set) var countdown: Countdown = .off
+
+    enum Countdown { case off, running, paused }
+
+    /// Which toggle tools are currently on. Follows `TeachingState.didChange`,
+    /// so the status dots also change when a shortcut is used elsewhere.
     @Published private(set) var activeTools: Set<ToolbarTool> = []
     @Published private(set) var currentCourseModeID: String?
     @Published private(set) var pinned: [ToolbarTool]
@@ -170,11 +186,13 @@ final class GraphicalTools: ObservableObject {
     private let teaching: TeachingControllers
     private var panel: ToolsPanel?
     private var dragOffset: NSPoint?
+    private var dragStart: NSPoint?
     private var lastDragEnded = Date.distantPast
     private var enabled = false
     private var captureActive = false
     private var outsideClickMonitor: Any?
-    private var stateTimer: Timer?
+    private var stateObserver: NSObjectProtocol?
+    private var refreshPending = false
     private var idleTask: Task<Void, Never>?
     /// The panel's frame is tall while the column is open or animating closed;
     /// `expanded` drives what the view shows.
@@ -193,6 +211,25 @@ final class GraphicalTools: ObservableObject {
         let saved = UserDefaults.standard.stringArray(forKey: Self.pinnedKey)?.compactMap(ToolbarTool.init(rawValue:))
         self.pinned = (saved?.isEmpty == false ? saved : nil) ?? ToolbarTool.defaultPinned
         self.size = UserDefaults.standard.string(forKey: Self.sizeKey).flatMap(ToolbarSize.init(rawValue:)) ?? .medium
+        stateObserver = NotificationCenter.default.addObserver(
+            forName: TeachingState.didChange, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.stateChanged() }
+        }
+    }
+
+    /// Reads the state once everything that changes together (a course mode, a
+    /// closing window) has finished changing.
+    private func stateChanged() {
+        guard !refreshPending else { return }
+        refreshPending = true
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.refreshPending = false
+                self.refreshState()
+            }
+        }
     }
 
     fileprivate func setSize(_ newSize: ToolbarSize) {
@@ -205,13 +242,9 @@ final class GraphicalTools: ObservableObject {
         place(at: GraphicalToolsLayout.resizedOrigin(from: panel.frame, toScale: newSize.scale, in: bounds))
     }
 
-    /// Icon rows in the open column: the pinned tools plus More.
-    private var columnItems: Int { pinned.count + 1 }
-
-    var windowNumber: Int? {
-        guard let panel, panel.isVisible else { return nil }
-        return panel.windowNumber
-    }
+    /// Icon rows in the open column: the pinned tools plus More, and Pause
+    /// below Stop during a recording.
+    fileprivate var columnItems: Int { pinned.count + 1 + (recording && pinned.contains(.record) ? 1 : 0) }
 
     // MARK: Pinned tools
 
@@ -264,18 +297,19 @@ final class GraphicalTools: ObservableObject {
         case .captions: return text(teaching.captions.settings.toggleKeyCode, teaching.captions.settings.toggleModifiers)
         case .zoom: return text(app.hotKeyCode, app.hotKeyModifiers)
         case .draw: return text(app.drawHotKeyCode, app.drawHotKeyModifiers)
-        case .breakTimer: return "⌃⇧T"
+        case .liveDraw: return text(app.liveInkHotKeyCode, app.liveInkHotKeyModifiers)
+        case .breakTimer: return text(app.countdownHotKeyCode, app.countdownHotKeyModifiers)
         case .screenshot: return text(app.snipHotKeyCode, app.snipHotKeyModifiers)
         case .record: return text(app.recordHotKeyCode, app.recordHotKeyModifiers)
-        case .whiteboard: return "⌃⇧W"
-        case .courseModes: return nil
+        case .whiteboard: return text(app.whiteboardHotKeyCode, app.whiteboardHotKeyModifiers)
+        case .courseModes, .clipboard: return nil
         }
     }
 
     /// Tooltip text: the name plus its shortcut, so teachers learn them.
     func help(for tool: ToolbarTool, state: String? = nil) -> String {
         var text = tool.title
-        if let state { text += "（\(state)）" }
+        if let state { text += L10n.t(" (\(state))", "（\(state)）") }
         if let shortcut = shortcut(for: tool) { text += "  \(shortcut)" }
         return text
     }
@@ -309,8 +343,6 @@ final class GraphicalTools: ObservableObject {
         guard enabled, !captureActive else {
             collapse()
             panel?.orderOut(nil)
-            stateTimer?.invalidate()
-            stateTimer = nil
             return
         }
         let panel = self.panel ?? makePanel()
@@ -322,17 +354,7 @@ final class GraphicalTools: ObservableObject {
         }
         refreshState()
         panel.orderFrontRegardless()
-        startStateTimer()
         scheduleIdle()
-    }
-
-    private func startStateTimer() {
-        guard stateTimer == nil else { return }
-        let timer = Timer(timeInterval: 1.5, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.refreshState() }
-        }
-        RunLoop.main.add(timer, forMode: .common)
-        stateTimer = timer
     }
 
     private func makePanel() -> ToolsPanel {
@@ -348,11 +370,9 @@ final class GraphicalTools: ObservableObject {
         // overlays (screenSaver), which must stay on top.
         window.level = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue - 1)
         window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        // Recording, panorama and screenshots build their filters without an
-        // exclusion list, so keep the launcher out of every capture here.
-        window.sharingType = .none
-        window.setAccessibilityLabel(L10n.t("TeachLens Tools", "TeachLens 教學工具"))
-        window.contentView = NSHostingView(rootView: GraphicalToolsView(tools: self))
+        TeacherWindows.register(window)
+        window.setAccessibilityLabel(L10n.t("TeachLens Floating Toolbar", "TeachLens 圖形工具列"))
+        window.contentView = FirstClickHostingView(rootView: GraphicalToolsView(tools: self))
         window.onDismiss = { [weak self] in self?.collapse() }
         panel = window
         return window
@@ -403,6 +423,7 @@ final class GraphicalTools: ObservableObject {
         let mouse = NSEvent.mouseLocation
         if dragOffset == nil {
             dragOffset = NSPoint(x: mouse.x - panel.frame.minX, y: mouse.y - panel.frame.minY)
+            dragStart = panel.frame.origin
         }
         if let dragOffset {
             place(at: NSPoint(x: mouse.x - dragOffset.x, y: mouse.y - dragOffset.y))
@@ -411,17 +432,25 @@ final class GraphicalTools: ObservableObject {
 
     fileprivate func finishMovingLauncher() {
         guard dragOffset != nil, let panel else { return }
+        if launcherMoved { lastDragEnded = Date() }
         dragOffset = nil
-        lastDragEnded = Date()
+        dragStart = nil
         UserDefaults.standard.set(["x": Double(panel.frame.minX), "y": Double(panel.frame.minY)],
                                   forKey: Self.positionKey)
+    }
+
+    /// A hand rarely keeps still during a click; only a real move counts as
+    /// dragging the launcher.
+    private var launcherMoved: Bool {
+        guard let dragStart, let panel else { return false }
+        return hypot(panel.frame.minX - dragStart.x, panel.frame.minY - dragStart.y) > 8
     }
 
     // MARK: Expand / collapse
 
     fileprivate func toggleExpanded() {
         // A drag ends with a mouse-up over the button; don't treat it as a click.
-        if dragOffset != nil || Date().timeIntervalSince(lastDragEnded) < 0.3 { return }
+        if launcherMoved || Date().timeIntervalSince(lastDragEnded) < 0.3 { return }
         if expanded {
             collapse()
         } else {
@@ -439,7 +468,9 @@ final class GraphicalTools: ObservableObject {
         panelTall = true
         place(at: panel.frame.origin)
         withAnimation(Self.openAnimation) { expanded = true }
-        panel.makeKey()
+        // The keyboard stays with the app beneath, so typing goes on; only
+        // VoiceOver needs it here.
+        if panel.canBecomeKey { panel.makeKey() } else { EscapeKey.shared.take(for: self) { [weak self] in self?.collapse() } }
         if outsideClickMonitor == nil {
             outsideClickMonitor = NSEvent.addGlobalMonitorForEvents(
                 matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]
@@ -454,6 +485,7 @@ final class GraphicalTools: ObservableObject {
             NSEvent.removeMonitor(outsideClickMonitor)
             self.outsideClickMonitor = nil
         }
+        EscapeKey.shared.release(self)
         guard expanded else { return }
         withAnimation(.easeIn(duration: Self.closeDuration)) { expanded = false }
         scheduleIdle()
@@ -470,8 +502,9 @@ final class GraphicalTools: ObservableObject {
 
     // MARK: Commands and live state
 
-    fileprivate func run(_ command: AppCommand) {
-        collapse()
+    /// On/off tools leave the column open, so two can be switched in one go.
+    fileprivate func run(_ command: AppCommand, keepsOpen: Bool = false) {
+        if !keepsOpen { collapse() }
         teaching.run(command)
         scheduleRefresh()
     }
@@ -482,7 +515,7 @@ final class GraphicalTools: ObservableObject {
 
     fileprivate func apply(_ mode: CourseMode) {
         collapse()
-        teaching.courseModes.apply(mode)
+        teaching.courseModes.choose(mode)
         scheduleRefresh()
     }
 
@@ -498,13 +531,17 @@ final class GraphicalTools: ObservableObject {
     func refreshState() {
         var active: Set<ToolbarTool> = []
         if teaching.keystrokes.isActive { active.insert(.keystrokes) }
-        if teaching.spotlight.spotlightOn { active.insert(.spotlight) }
-        if teaching.captions.isRunning { active.insert(.captions) }
+        if teaching.spotlight.isShowing { active.insert(.spotlight) }
+        if teaching.captions.isShowing { active.insert(.captions) }
         if teaching.whiteboard.isVisible { active.insert(.whiteboard) }
+        if LiveInk.isShowing { active.insert(.liveDraw) }
         if recording { active.insert(.record) }
         if active != activeTools { activeTools = active }
         let modeID = teaching.courseModes.currentModeID
         if modeID != currentCourseModeID { currentCourseModeID = modeID }
+        let clock = ClassCountdown.shared
+        let state: Countdown = !clock.isRunning ? .off : clock.isPaused ? .paused : .running
+        if state != countdown { countdown = state }
     }
 
     fileprivate var courseModes: [CourseMode] { teaching.courseModes.allModes }
@@ -545,14 +582,14 @@ private struct GraphicalToolsView: View {
 
     private var column: some View {
         // Never taller than its content: no empty glass above the icons.
-        let content = GraphicalToolsLayout.columnHeight(items: tools.pinned.count + 1, scale: tools.size.scale)
+        let content = GraphicalToolsLayout.columnHeight(items: tools.columnItems, scale: tools.size.scale)
         return list
             .frame(maxHeight: content)
             .chromeSurface(RoundedRectangle(cornerRadius: 23 * tools.size.scale, style: .continuous))
     }
 
     /// Top to bottom: More, then the pinned tools reading down toward the
-    /// launcher, then the "students can't see this" marker. Icons arrive from
+    /// launcher, then the "left out of recordings" marker. Icons arrive from
     /// the launcher upward.
     private var list: some View {
         let pinned = tools.pinnedInOrder
@@ -568,9 +605,9 @@ private struct GraphicalToolsView: View {
                     .frame(maxWidth: .infinity)
                     .frame(height: GraphicalToolsLayout.markerHeight * tools.size.scale)
                     .contentShape(Rectangle())
-                    .help(L10n.t("Students can't see this toolbar: it is left out of shared screens and recordings.",
-                                 "學生看不到這個工具列：分享畫面與錄影都不會擷取到它。"))
-                    .accessibilityLabel(L10n.t("Hidden from students", "學生看不到"))
+                    .help(L10n.t("For you only: left out of TeachLens recordings and mirroring. On newer macOS versions a meeting app that shares the whole screen may still show it.",
+                                 "只給老師看：TeachLens 的錄影與鏡像不會錄到它。較新的 macOS 上，會議軟體分享「整個螢幕」時仍可能看得到。"))
+                    .accessibilityLabel(L10n.t("Left out of recordings", "不會錄進影片"))
                     .staggered(0)
             }
             .padding(.vertical, GraphicalToolsLayout.columnPadding / 2)
@@ -594,47 +631,78 @@ private struct GraphicalToolsView: View {
             toggleButton(tool, .toggleWhiteboard)
         case .draw:
             actionButton(tool, .activateDrawWithoutZoom)
+        case .liveDraw:
+            toggleButton(tool, .toggleLiveInk, keepsOpen: false)
         case .breakTimer:
             menu(tool) { timerItems }
         case .zoom:
             menu(tool) { zoomItems }
         case .screenshot:
             menu(tool) { screenshotItems }
+        case .clipboard:
+            menu(tool) { clipboardItems }
         case .record:
             if tools.recording {
-                Button { tools.run(.toggleRecording(region: false)) } label: { Image(systemName: "stop.circle.fill") }
-                    .buttonStyle(ChromeIconButtonStyle(isOn: true, tint: .red))
-                    .help(L10n.t("Stop Recording", "停止錄影"))
-                    .accessibilityLabel(L10n.t("Stop Recording", "停止錄影"))
+                VStack(spacing: GraphicalToolsLayout.rowSpacing) {
+                    recordingButton("stop.circle.fill", L10n.t("Stop Recording", "停止錄影"), .red, .toggleRecording(region: false))
+                    recordingButton(pauseSymbol, pauseTitle, .orange, .togglePauseRecording)
+                }
             } else {
                 menu(tool) { recordItems }
             }
         }
     }
 
+    private var pauseTitle: String {
+        tools.recordingPaused ? L10n.t("Resume Recording", "繼續錄影") : L10n.t("Pause Recording", "暫停錄影")
+    }
+    private var pauseSymbol: String { tools.recordingPaused ? "play.circle.fill" : "pause.circle.fill" }
+
+    private func recordingButton(_ symbol: String, _ title: String, _ tint: Color, _ command: AppCommand) -> some View {
+        Button { tools.run(command) } label: { Image(systemName: symbol) }
+            .buttonStyle(ChromeIconButtonStyle(isOn: true, tint: tint))
+            .toolTip(title, tools)
+            .accessibilityLabel(title)
+    }
+
     // MARK: Menu contents (shared by pinned icons and "More")
 
     @ViewBuilder private var courseModeItems: some View {
         ForEach(tools.courseModes) { mode in
-            Button {
-                tools.apply(mode)
-            } label: {
-                Label(mode.name, systemImage: mode.id == tools.currentCourseModeID ? "checkmark" : mode.symbol)
-            }
+            MenuChoice(mode.name, mode.symbol, isOn: mode.id == tools.currentCourseModeID) { tools.apply(mode) }
         }
     }
 
     @ViewBuilder private var timerItems: some View {
-        ForEach(ClassCountdown.presets, id: \.self) { minutes in
-            Button {
-                tools.collapseForMenu()
-                ClassCountdown.shared.start(minutes: minutes)
-            } label: {
-                Label(L10n.t("Countdown \(minutes) min", "課堂倒數 \(minutes) 分鐘"), systemImage: "timer")
+        if tools.countdown != .off {
+            countdownItem(L10n.t("One More Minute", "加 1 分鐘"), "goforward.60") { $0.addMinute() }
+            if tools.countdown == .paused {
+                countdownItem(L10n.t("Resume Countdown", "繼續倒數"), "play.fill") { $0.togglePause() }
+            } else {
+                countdownItem(L10n.t("Pause Countdown", "暫停倒數"), "pause.fill") { $0.togglePause() }
             }
+            countdownItem(L10n.t("Stop Countdown", "停止倒數"), "xmark") { $0.stop() }
+            Divider()
         }
+        ForEach(ClassCountdown.presets, id: \.self) { minutes in
+            countdownItem(L10n.t("Countdown \(minutes) min", "課堂倒數 \(minutes) 分鐘"), "timer") { $0.start(seconds: minutes * 60) }
+        }
+        countdownItem(L10n.t("Other Length…", "自訂時間…"), "slider.horizontal.3") { $0.startCustom() }
         Divider()
         item(L10n.t("Full-Screen Break", "全螢幕休息"), "cup.and.saucer", .toggleBreakTimer)
+    }
+
+    private func countdownItem(_ title: String, _ symbol: String, _ action: @escaping (ClassCountdown) -> Void) -> some View {
+        Button {
+            tools.collapseForMenu()
+            action(ClassCountdown.shared)
+        } label: {
+            Label(title, systemImage: symbol)
+        }
+    }
+
+    @ViewBuilder private var clipboardItems: some View {
+        ClipboardMenuItems(entries: ClipboardMenu.entries()) { tools.collapseForMenu() }
     }
 
     @ViewBuilder private var zoomItems: some View {
@@ -645,6 +713,10 @@ private struct GraphicalToolsView: View {
     @ViewBuilder private var screenshotItems: some View {
         item(L10n.t("Copy Region", "複製區域"), "doc.on.clipboard", .snipRegion(save: false))
         item(L10n.t("Save Region", "儲存區域"), "square.and.arrow.down", .snipRegion(save: true))
+        Divider()
+        item(L10n.t("Get Text and QR Codes", "擷取文字與 QR 碼"), "text.viewfinder", .snipOcr)
+        Toggle(L10n.t("Join Lines into Paragraphs", "文字自動合併成段落"),
+               isOn: Binding(get: { OcrService.joinsLines }, set: { OcrService.joinsLines = $0 }))
     }
 
     @ViewBuilder private var recordItems: some View {
@@ -665,14 +737,18 @@ private struct GraphicalToolsView: View {
         case .record:
             if tools.recording {
                 item(L10n.t("Stop Recording", "停止錄影"), "stop.circle.fill", .toggleRecording(region: false))
+                item(pauseTitle, pauseSymbol, .togglePauseRecording)
             } else {
                 Menu { recordItems } label: { Label(tool.title, systemImage: tool.symbol) }
             }
+        case .clipboard:
+            Menu { clipboardItems } label: { Label(tool.title, systemImage: tool.symbol) }
         case .keystrokes: item(tool.title, tool.symbol, .toggleKeystrokes)
         case .spotlight: item(tool.title, tool.symbol, .toggleSpotlight)
         case .captions: item(tool.title, tool.symbol, .toggleCaptions)
         case .whiteboard: item(tool.title, tool.symbol, .toggleWhiteboard)
         case .draw: item(tool.title, tool.symbol, .activateDrawWithoutZoom)
+        case .liveDraw: item(tool.title, tool.symbol, .toggleLiveInk)
         case .breakTimer:
             Menu { timerItems } label: { Label(tool.title, systemImage: tool.symbol) }
         }
@@ -686,29 +762,22 @@ private struct GraphicalToolsView: View {
                 }
             }
             Section(L10n.t("Capture and demo", "擷取與示範")) {
-                item(L10n.t("Recognize Text", "辨識文字"), "text.viewfinder", .snipOcr)
                 item(L10n.t("Copy Panorama", "複製長截圖"), "rectangle.split.1x2", .startPanorama(save: false))
                 item(L10n.t("Save Panorama", "儲存長截圖"), "square.and.arrow.down", .startPanorama(save: true))
                 #if !TEACHLENS_APP_STORE
-                item(L10n.t("Auto Typing (DemoType)", "自動打字（DemoType）"), "keyboard", .startDemoType)
+                item(L10n.t("Auto Typing", "自動打字"), "keyboard", .startDemoType)
                 #endif
-                item(L10n.t("Mirror Window (DemoMirror)", "鏡像視窗（DemoMirror）"), "rectangle.on.rectangle",
+                item(L10n.t("Mirror Window", "鏡像視窗"), "rectangle.on.rectangle",
                      .toggleDemoMirror(scope: .screen))
             }
             Menu {
                 ForEach(ToolbarTool.allCases) { tool in
-                    Button {
-                        tools.togglePinned(tool)
-                    } label: {
-                        Label(tool.title, systemImage: tools.pinned.contains(tool) ? "checkmark" : tool.symbol)
-                    }
+                    MenuChoice(tool.title, tool.symbol, isOn: tools.pinned.contains(tool)) { tools.togglePinned(tool) }
                 }
                 Divider()
                 Section(L10n.t("Button size", "按鈕大小")) {
                     ForEach(ToolbarSize.allCases) { option in
-                        Button { tools.setSize(option) } label: {
-                            Label(option.title, systemImage: option == tools.size ? "checkmark" : "textformat.size")
-                        }
+                        MenuChoice(option.title, isOn: option == tools.size) { tools.setSize(option) }
                     }
                 }
                 Divider()
@@ -722,18 +791,18 @@ private struct GraphicalToolsView: View {
             Image(systemName: "ellipsis")
         }
         .chromeIconMenu()
-        .help(L10n.t("More tools", "更多工具"))
+        .toolTip(L10n.t("More tools", "更多工具"), tools)
         .accessibilityLabel(L10n.t("More tools", "更多工具"))
     }
 
     // MARK: Building blocks
 
-    private func toggleButton(_ tool: ToolbarTool, _ command: AppCommand) -> some View {
+    private func toggleButton(_ tool: ToolbarTool, _ command: AppCommand, keepsOpen: Bool = true) -> some View {
         let on = tools.activeTools.contains(tool)
         let state = on ? L10n.t("On", "開啟") : L10n.t("Off", "關閉")
-        return Button { tools.run(command) } label: { Image(systemName: tool.symbol) }
+        return Button { tools.run(command, keepsOpen: keepsOpen) } label: { Image(systemName: tool.symbol) }
             .buttonStyle(ChromeIconButtonStyle(isOn: on))
-            .help(tools.help(for: tool, state: state))
+            .toolTip(tools.help(for: tool, state: state), tools)
             .accessibilityLabel(tool.title)
             .accessibilityValue(state)
             .accessibilityAddTraits(on ? .isSelected : [])
@@ -742,7 +811,7 @@ private struct GraphicalToolsView: View {
     private func actionButton(_ tool: ToolbarTool, _ command: AppCommand) -> some View {
         Button { tools.run(command) } label: { Image(systemName: tool.symbol) }
             .buttonStyle(ChromeIconButtonStyle())
-            .help(tools.help(for: tool))
+            .toolTip(tools.help(for: tool), tools)
             .accessibilityLabel(tool.title)
     }
 
@@ -753,7 +822,7 @@ private struct GraphicalToolsView: View {
             Image(systemName: tool.symbol)
         }
         .chromeIconMenu()
-        .help(tools.help(for: tool))
+        .toolTip(tools.help(for: tool), tools)
         .accessibilityLabel(tool.title)
     }
 
@@ -763,37 +832,64 @@ private struct GraphicalToolsView: View {
 
     // MARK: Launcher
 
-    /// Up to four status dots under the launcher glyph, one per tool that is on.
+    static let maxDots = 4
+
+    /// A status dot per tool that is on; with more than four, how many there are.
     private var statusDots: some View {
-        let on = ToolbarTool.allCases.filter { tools.activeTools.contains($0) }.prefix(4)
+        let on = ToolbarTool.allCases.filter { tools.activeTools.contains($0) }
         return HStack(spacing: 3) {
-            ForEach(Array(on)) { tool in
-                Circle().fill(tool.dotColor).frame(width: 4, height: 4)
+            if on.count > Self.maxDots {
+                Text("\(on.count)")
+                    .font(.system(size: 8 * tools.size.scale, weight: .bold, design: .rounded))
+                    .foregroundStyle(Color.accentColor)
+            } else {
+                ForEach(on) { tool in
+                    Circle().fill(tool.dotColor).frame(width: 4, height: 4)
+                }
             }
         }
         .animation(.easeOut(duration: 0.2), value: tools.activeTools)
     }
 
+    /// In class the closed launcher shows how long the class has been going on;
+    /// it turns red during a recording, like the sign it stands in for.
+    @ViewBuilder private func launcherSign(_ symbol: String) -> some View {
+        let scale = tools.size.scale
+        if let minutes = tools.classMinutes, !tools.expanded {
+            HStack(alignment: .firstTextBaseline, spacing: 0.5) {
+                Text("\(minutes)").font(.system(size: 14 * scale, weight: .semibold, design: .rounded).monospacedDigit())
+                Text(L10n.t("m", "分")).font(.system(size: 9 * scale, weight: .medium))
+            }
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+        } else {
+            Image(systemName: symbol)
+                .font(.system(size: 16 * scale, weight: .semibold))
+                .contentTransition(.symbolEffect(.replace))
+        }
+    }
+
     @ViewBuilder private var launcher: some View {
         let title = tools.expanded
-            ? L10n.t("Collapse Tools", "收合教學工具")
-            : L10n.t("Expand Tools", "展開教學工具")
+            ? L10n.t("Close Toolbar", "收合工具列")
+            : tools.classMinutes.map { L10n.t("Open Toolbar · in class for \($0) min", "展開工具列 · 已上課 \($0) 分") }
+                ?? L10n.t("Open Toolbar", "展開工具列")
         let symbol = tools.expanded ? "chevron.down" : (tools.recording ? "record.circle.fill" : "square.grid.2x2")
         let onNames = ToolbarTool.allCases.filter { tools.activeTools.contains($0) }.map(\.title)
         let control = Button { tools.toggleExpanded() } label: {
-            Image(systemName: symbol)
-                .font(.system(size: 16 * tools.size.scale, weight: .semibold))
+            launcherSign(symbol)
                 .foregroundStyle(tools.recording && !tools.expanded ? Color.red : Color.primary)
-                .contentTransition(.symbolEffect(.replace))
                 .frame(width: 36 * tools.size.scale, height: 36 * tools.size.scale)
                 .overlay(alignment: .bottom) {
                     if !tools.expanded { statusDots.offset(y: -3) }
                 }
                 .contentShape(Circle())
         }
-        .help(title)
+        .toolTip(title, tools)
         .accessibilityLabel(title)
-        .accessibilityValue(onNames.isEmpty ? "" : L10n.t("On: ", "開啟中：") + onNames.joined(separator: L10n.t(", ", "、")))
+        .accessibilityValue([tools.classMinutes.map { L10n.t("In class for \($0) min", "已上課 \($0) 分") },
+                             onNames.isEmpty ? nil : L10n.t("On: ", "開啟中：") + onNames.joined(separator: L10n.t(", ", "、"))]
+            .compactMap { $0 }.joined(separator: L10n.t("; ", "；")))
         #if compiler(>=6.2)
         if #available(macOS 26.0, *) {
             control.buttonStyle(.glass).buttonBorderShape(.circle)
@@ -811,7 +907,7 @@ private struct GraphicalToolsView: View {
 private final class ToolsPanel: NSPanel {
     var onDismiss: (() -> Void)?
 
-    override var canBecomeKey: Bool { true }
+    override var canBecomeKey: Bool { NSWorkspace.shared.isVoiceOverEnabled }
     override var canBecomeMain: Bool { false }
 
     override func cancelOperation(_ sender: Any?) { onDismiss?() }
@@ -819,5 +915,12 @@ private final class ToolsPanel: NSPanel {
     override func resignKey() {
         super.resignKey()
         onDismiss?()
+    }
+}
+
+private extension View {
+    /// macOS draws tooltips in windows of its own, which would be in the film.
+    func toolTip(_ text: String, _ tools: GraphicalTools) -> some View {
+        help(tools.recording ? "" : text)
     }
 }

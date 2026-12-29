@@ -78,11 +78,11 @@ final class CaptionOverlayModel: ObservableObject {
     @Published var fontSize: Double = 30
     @Published var atTop = false
     @Published var status: String?
-    /// Distance from the screen edges, moved so captions never sit on top of
-    /// the keystroke pills or a video call's control bar.
     /// Microphone state for the status light, and the recognition language.
     @Published var listening = false
     @Published var language = "中"
+    /// Distance from the screen edges, moved so captions never sit on top of
+    /// the keystroke pills or a video call's control bar.
     @Published var topPadding: CGFloat = 72
     @Published var bottomPadding: CGFloat = 150
 }
@@ -93,24 +93,75 @@ final class CaptionOverlayModel: ObservableObject {
 final class CaptionController: NSObject, NSMenuItemValidation {
     private let store: CaptionSettingsStore
     private(set) var settings: CaptionSettings
-    private(set) var isRunning = false
+    private(set) var isRunning = false {
+        didSet { if isRunning != oldValue { TeachingState.changed() } }
+    }
 
     private let model = CaptionOverlayModel()
     private var panel: NSPanel?
-    private let audioEngine = AVAudioEngine()
+    /// What was said in the current sentence; the overlay shows its last lines.
+    private var speech = "" {
+        didSet { if speech != oldValue { showSpeech() } }
+    }
+    private var textMeasure: CaptionTextMeasure?
+    private var displayObservers: [NSObjectProtocol] = []
+
+    private var audioEngine: AVAudioEngine?
+    private var audioObserver: NSObjectProtocol?
+    private var audioStartedAt: TimeInterval = 0
+    private var audioPacer = RetryPacer()
+    private var audioRestart: Task<Void, Never>?
     private let feed = CaptionAudioFeed()
+    private var requestStartedAt: TimeInterval = 0
+    private var requestPacer = RetryPacer()
+    private var requestRetry: Task<Void, Never>?
     private var recognizer: SFSpeechRecognizer?
     private var task: SFSpeechRecognitionTask?
     private var requestGeneration = 0
     private var tracker = CaptionSentenceTracker()
     private var timer: Timer?
-    private var sessionStart: TimeInterval = 0
+    /// Time zero of the transcript; set again only while the transcript is empty.
+    private var sessionStart: TimeInterval = 0 { didSet { sessionCount += 1 } }
+    private var sessionCount = 0
     private var lastShownAt: TimeInterval = 0
     private var sampleGeneration = 0
 
-    private(set) var transcript: [CaptionSegment] = []
-    private var recordingStart: TimeInterval?
-    private(set) var lastRecording: (start: TimeInterval, end: TimeInterval)?
+    /// "Hide overlays" took the captions off the screen; they keep listening.
+    private(set) var hidden = false
+    /// Students can see the captions.
+    var isShowing: Bool { isRunning && !hidden }
+
+    private(set) var transcript: [CaptionSegment] = [] {
+        didSet { if transcript.isEmpty != oldValue.isEmpty { TeachingState.changed() } }
+    }
+    /// The sentences that were exported or saved with a class record.
+    private var saved = IndexSet()
+
+    /// A recording, in system uptime, so it stays right when the transcript
+    /// starts over.
+    struct RecordedSpan: Equatable {
+        var start: TimeInterval
+        var end: TimeInterval = .infinity
+        var pauses: [ClosedRange<TimeInterval>] = []
+        var pausedAt: TimeInterval?
+
+        mutating func setPaused(_ paused: Bool, at time: TimeInterval) {
+            if paused {
+                if pausedAt == nil { pausedAt = time }
+            } else if let from = pausedAt {
+                pauses.append(from...max(from, time))
+                pausedAt = nil
+            }
+        }
+
+        mutating func finish(at time: TimeInterval) {
+            setPaused(false, at: time)
+            end = time
+        }
+    }
+
+    private var recording: RecordedSpan?
+    private(set) var lastRecording: RecordedSpan?
 
     var onHotkeyChange: (() -> Void)?
 
@@ -121,6 +172,16 @@ final class CaptionController: NSObject, NSMenuItemValidation {
         model.fontSize = settings.fontSize
         model.atTop = settings.atTop
         model.language = Self.shortLanguage(settings.localeIdentifier)
+        // Captions move along when another display is chosen for sharing or a
+        // projector is plugged in.
+        displayObservers = [PresentationDisplay.didChange, NSApplication.didChangeScreenParametersNotification].map { name in
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, self.panel?.isVisible == true else { return }
+                    self.placePanel()
+                }
+            }
+        }
     }
 
     /// A one- or two-character label for the caption chip: 中, EN, 日, 한.
@@ -133,20 +194,17 @@ final class CaptionController: NSObject, NSMenuItemValidation {
 
     private static func now() -> TimeInterval { ProcessInfo.processInfo.systemUptime }
 
-    var windowNumberForCaptureExclusion: Int? {
-        guard let panel, panel.isVisible else { return nil }
-        return panel.windowNumber
-    }
-
     func update(_ change: (inout CaptionSettings) -> Void) {
         let old = settings
         change(&settings)
         settings.fontSize = min(max(settings.fontSize, 16), 72)
         guard settings != old else { return }
         store.save(settings)
+        TeachingState.changed()
         model.language = Self.shortLanguage(settings.localeIdentifier)
         model.fontSize = settings.fontSize
         model.atTop = settings.atTop
+        if old.fontSize != settings.fontSize { showSpeech() }
         if old.localeIdentifier != settings.localeIdentifier && isRunning {
             stop()
             start()
@@ -158,20 +216,41 @@ final class CaptionController: NSObject, NSMenuItemValidation {
 
     // MARK: Start / stop
 
+    /// The teacher's own switch: captions that are hidden come back.
     @objc func toggle() {
-        isRunning ? stop() : start()
+        if hidden {
+            setHidden(false)
+            if !isRunning { start() }
+        } else {
+            isRunning ? stop() : start()
+        }
     }
 
-    func setEnabled(_ on: Bool) {
-        if on != isRunning { on ? start() : stop() }
+    /// For course modes and classes. `explain` says whether a missing
+    /// permission may open a dialog.
+    func setEnabled(_ on: Bool, explain: Bool = true) {
+        if on != isRunning { on ? start(explain: explain) : stop() }
     }
 
-    func start() {
+    /// Takes the captions off the screen and back. The microphone stays on, so
+    /// the transcript has no gap.
+    func setHidden(_ value: Bool) {
+        guard value != hidden else { return }
+        hidden = value
+        if value {
+            panel?.orderOut(nil)
+        } else if isRunning {
+            ensurePanel()
+        }
+        if isRunning { TeachingState.changed() }
+    }
+
+    func start(explain: Bool = true) {
         guard !isRunning else { return }
         requestPermissions { [weak self] granted in
             guard let self else { return }
             guard granted else {
-                self.showPermissionAlert()
+                if explain { self.showPermissionAlert() }
                 return
             }
             self.beginSession()
@@ -185,13 +264,101 @@ final class CaptionController: NSObject, NSMenuItemValidation {
         model.listening = false
         timer?.invalidate()
         timer = nil
+        audioRestart?.cancel()
+        audioRestart = nil
+        requestRetry?.cancel()
+        requestRetry = nil
         task?.cancel()
         task = nil
         feed.setRequest(nil)
-        audioEngine.stop()
-        audioEngine.inputNode.removeTap(onBus: 0)
-        model.text = ""
+        stopAudio()
+        speech = ""
+        model.status = nil
         panel?.orderOut(nil)
+    }
+
+    // MARK: Microphone
+
+    /// Starts listening with a fresh audio engine, which picks up the input
+    /// device macOS uses now. False when there is none or it won't start.
+    private func startAudio() -> Bool {
+        let engine = AVAudioEngine()
+        let input = engine.inputNode
+        let format = input.outputFormat(forBus: 0)
+        // Installing a tap without an input device would end the app.
+        guard format.sampleRate > 0, format.channelCount > 0 else { return false }
+        input.installTap(onBus: 0, bufferSize: 1024, format: format, block: CaptionAudioFeed.tapBlock(feed))
+        engine.prepare()
+        do {
+            try engine.start()
+        } catch {
+            input.removeTap(onBus: 0)
+            return false
+        }
+        audioEngine = engine
+        audioStartedAt = Self.now()
+        audioObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.restartAudio(after: Self.now() - self.audioStartedAt)
+            }
+        }
+        return true
+    }
+
+    private func stopAudio() {
+        if let audioObserver { NotificationCenter.default.removeObserver(audioObserver) }
+        audioObserver = nil
+        audioEngine?.stop()
+        audioEngine?.inputNode.removeTap(onBus: 0)
+        audioEngine = nil
+    }
+
+    /// Plugging in a headset, or a call taking the microphone, stops the audio
+    /// engine. Start again with the new device once the change has settled.
+    private func restartAudio(after lifetime: TimeInterval) {
+        guard isRunning else { return }
+        model.listening = false
+        audioRestart?.cancel()
+        let delay = max(0.3, audioPacer.failed(after: lifetime))
+        audioRestart = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard !Task.isCancelled, let self, self.isRunning else { return }
+            self.stopAudio()
+            self.flushSentence(force: true)
+            if self.startAudio() {
+                self.model.listening = true
+                self.model.status = nil
+                self.startRequest()
+            } else if self.audioPacer.failures < 6 {
+                self.restartAudio(after: 0)
+            } else {
+                self.stop()
+                self.showProblem(L10n.t("The microphone couldn’t start.", "麥克風無法啟動。"))
+            }
+        }
+    }
+
+    /// Shows why captions didn't start, then leaves by itself.
+    private func showProblem(_ message: String) {
+        guard !hidden else {
+            GlassToast.shared.show(symbol: "captions.bubble", title: L10n.t("Captions didn’t start", "字幕沒有啟動"),
+                                   message: message, tint: .orange, duration: 5)
+            return
+        }
+        sampleGeneration += 1
+        let generation = sampleGeneration
+        speech = ""
+        model.status = message
+        ensurePanel()
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            guard let self, !self.isRunning, self.sampleGeneration == generation else { return }
+            self.model.status = nil
+            self.panel?.orderOut(nil)
+        }
     }
 
     private func requestPermissions(_ completion: @escaping @MainActor @Sendable (Bool) -> Void) {
@@ -216,42 +383,44 @@ final class CaptionController: NSObject, NSMenuItemValidation {
     }
 
     private func showPermissionAlert() {
+        // The page of what is missing; the microphone is needed first.
+        let microphone = AVCaptureDevice.authorizationStatus(for: .audio) != .authorized
+        let name = microphone ? L10n.t("Microphone", "麥克風") : L10n.t("Speech Recognition", "語音辨識")
         let alert = NSAlert()
-        alert.messageText = L10n.t("Allow Microphone and Speech Recognition for captions",
-                                   "字幕需要「麥克風」與「語音辨識」權限")
+        alert.messageText = L10n.t("Captions need \(name) access", "字幕需要「\(name)」權限")
         alert.informativeText = L10n.t(
-            "Turn on TeachLens in System Settings ▸ Privacy & Security ▸ Microphone and Speech Recognition, then try again.",
-            "請到「系統設定 ▸ 隱私權與安全性」的「麥克風」與「語音辨識」開啟 TeachLens，再重試一次。"
+            "Turn on TeachLens in System Settings ▸ Privacy & Security ▸ \(name), then try again.",
+            "請到「系統設定 ▸ 隱私權與安全性 ▸ \(name)」開啟 TeachLens，再重試一次。"
         )
         alert.addButton(withTitle: L10n.t("Open Settings…", "打開系統設定…"))
         alert.addButton(withTitle: L10n.t("Not Now", "稍後"))
         NSApp.activate(ignoringOtherApps: true)
         if alert.runModal() == .alertFirstButtonReturn,
-           let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_SpeechRecognition") {
+           let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?"
+               + (microphone ? "Privacy_Microphone" : "Privacy_SpeechRecognition")) {
             NSWorkspace.shared.open(url)
         }
     }
 
+    /// Otherwise Apple's servers do it, and the voice leaves this Mac.
+    static func recognizesOnThisMac(_ localeIdentifier: String) -> Bool {
+        SFSpeechRecognizer(locale: Locale(identifier: localeIdentifier))?.supportsOnDeviceRecognition ?? false
+    }
+
     private func beginSession() {
+        // Permission prompts take a while; a second press may have got here first.
+        guard !isRunning else { return }
         let locale = Locale(identifier: settings.localeIdentifier)
         guard let recognizer = SFSpeechRecognizer(locale: locale), recognizer.isAvailable else {
-            model.status = L10n.t("Speech recognition isn’t available for this language.", "這個語言目前無法使用語音辨識。")
-            ensurePanel()
+            showProblem(L10n.t("Speech recognition isn’t available for this language.", "這個語言目前無法使用語音辨識。"))
             return
         }
         self.recognizer = recognizer
 
-        let input = audioEngine.inputNode
-        let format = input.outputFormat(forBus: 0)
-        input.removeTap(onBus: 0)
-        input.installTap(onBus: 0, bufferSize: 1024, format: format, block: CaptionAudioFeed.tapBlock(feed))
-        audioEngine.prepare()
-        do {
-            try audioEngine.start()
-        } catch {
-            input.removeTap(onBus: 0)
-            model.status = L10n.t("The microphone couldn’t start.", "麥克風無法啟動。")
-            ensurePanel()
+        audioPacer = RetryPacer()
+        requestPacer = RetryPacer()
+        guard startAudio() else {
+            showProblem(L10n.t("The microphone couldn’t start.", "麥克風無法啟動。"))
             return
         }
 
@@ -259,6 +428,7 @@ final class CaptionController: NSObject, NSMenuItemValidation {
         isRunning = true
         model.listening = true
         model.status = nil
+        speech = ""
         ensurePanel()
         startRequest()
 
@@ -271,6 +441,9 @@ final class CaptionController: NSObject, NSMenuItemValidation {
 
     private func startRequest() {
         guard isRunning, let recognizer else { return }
+        requestRetry?.cancel()
+        requestRetry = nil
+        requestStartedAt = Self.now()
         task?.cancel()
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
@@ -303,13 +476,41 @@ final class CaptionController: NSObject, NSMenuItemValidation {
         let now = Self.now() - sessionStart
         if let text {
             tracker.partial(text, at: now)
-            model.text = Self.lastLines(text)
+            speech = text
             lastShownAt = Self.now()
+            if !failed { recognitionIsHealthy() }
         }
-        if isFinal || failed {
-            flushSentence(force: true)
+        guard isFinal || failed else { return }
+        flushSentence(force: true)
+        let delay = failed && !isFinal ? requestPacer.failed(after: Self.now() - requestStartedAt) : 0
+        if delay > 0 {
+            retryRequest(after: delay)
+        } else {
+            recognitionIsHealthy()
             startRequest()
         }
+    }
+
+    /// Recognition that fails again and again is tried at growing intervals,
+    /// and the teacher is told.
+    private func retryRequest(after delay: TimeInterval) {
+        // Ignore anything the failed request still sends.
+        requestGeneration += 1
+        feed.setRequest(nil)
+        if requestPacer.isTroubled {
+            model.status = L10n.t("Speech recognition was interrupted. Trying again…", "語音辨識中斷，正在重試…")
+        }
+        requestRetry?.cancel()
+        requestRetry = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            self?.startRequest()
+        }
+    }
+
+    private func recognitionIsHealthy() {
+        requestPacer.succeeded()
+        if model.status != nil { model.status = nil }
     }
 
     private func tick() {
@@ -317,45 +518,65 @@ final class CaptionController: NSObject, NSMenuItemValidation {
         if flushSentence(force: false) {
             startRequest()
         }
-        if !model.text.isEmpty, Self.now() - lastShownAt > 4 {
-            model.text = ""
+        if requestPacer.isTroubled, requestRetry == nil, Self.now() - requestStartedAt > RetryPacer.healthy {
+            recognitionIsHealthy()
+        }
+        if !speech.isEmpty, Self.now() - lastShownAt > 4 {
+            speech = ""
         }
     }
 
     @discardableResult
     private func flushSentence(force: Bool) -> Bool {
         guard let segment = tracker.finishIfDue(at: Self.now() - sessionStart, force: force) else { return false }
-        transcript.append(segment)
+        add(segment)
         return true
     }
 
-    /// Keeps the last ~80 characters so captions stay at two lines.
-    static func lastLines(_ text: String, limit: Int = 80) -> String {
-        guard text.count > limit else { return text }
-        let tail = text.suffix(limit)
-        if let space = tail.firstIndex(of: " "), tail.distance(from: tail.startIndex, to: space) < 20 {
-            return String(tail[tail.index(after: space)...])
+    func add(_ segment: CaptionSegment) {
+        transcript.append(segment)
+        if transcript.count == 1 { TeachingState.changed() }
+    }
+
+    /// Shows the last two lines of the sentence at the current text size.
+    private func showSpeech() {
+        guard !speech.isEmpty else {
+            if !model.text.isEmpty { model.text = "" }
+            return
         }
-        return "…" + tail
+        if textMeasure?.fontSize != settings.fontSize { textMeasure = CaptionTextMeasure(fontSize: settings.fontSize) }
+        guard let textMeasure else { return }
+        let screenWidth = panel?.frame.width ?? 0
+        let width = CaptionOverlayView.textWidth(screenWidth: screenWidth > 0 ? screenWidth : 1280)
+        let text = CaptionLines(maximumWidth: width, width: textMeasure.width).last(2, of: speech)
+        if model.text != text { model.text = text }
     }
 
     // MARK: Recording sync
 
     /// True when captions were recognised during the last recording.
     var hasCaptionsForLastRecording: Bool {
-        guard let range = lastRecording else { return false }
-        return !CaptionFormatter.slice(transcript, from: range.start, to: range.end).isEmpty
+        lastRecording.map { !captions(in: $0, from: transcript).isEmpty } ?? false
     }
 
-    func recordingStateChanged(_ recording: Bool) {
-        let t = Self.now() - sessionStart
-        if recording {
-            if transcript.isEmpty && !isRunning { sessionStart = Self.now() }
-            recordingStart = max(0, Self.now() - sessionStart)
-        } else if let start = recordingStart {
-            lastRecording = (start, t)
-            recordingStart = nil
+    func recordingStateChanged(_ isRecording: Bool) {
+        if isRecording {
+            recording = RecordedSpan(start: Self.now())
+        } else if var span = recording {
+            span.finish(at: Self.now())
+            lastRecording = span
+            recording = nil
         }
+    }
+
+    func recordingPauseChanged(_ paused: Bool) {
+        recording?.setPaused(paused, at: Self.now())
+    }
+
+    /// What was said during a recording, timed like its video.
+    private func captions(in span: RecordedSpan, from segments: [CaptionSegment]) -> [CaptionSegment] {
+        CaptionFormatter.slice(segments, from: span.start - sessionStart, to: span.end - sessionStart,
+                               without: span.pauses.map { $0.lowerBound - sessionStart...$0.upperBound - sessionStart })
     }
 
     // MARK: Overlay
@@ -367,15 +588,15 @@ final class CaptionController: NSObject, NSMenuItemValidation {
         guard !isRunning else { return false }
         sampleGeneration += 1
         let generation = sampleGeneration
-        ensurePanel()
+        ensurePanel(evenIfHidden: true)
         model.status = nil
-        model.text = L10n.t("This is a sample caption. Live captions appear here while you speak.",
+        speech = L10n.t("This is a sample caption. Live captions appear here while you speak.",
                             "這是字幕示範。開啟即時字幕後，你說的話會顯示在這裡。")
         lastShownAt = Self.now()
         Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 4_000_000_000)
             guard let self, !self.isRunning, self.sampleGeneration == generation else { return }
-            self.model.text = ""
+            self.speech = ""
             self.panel?.orderOut(nil)
         }
         return true
@@ -393,7 +614,7 @@ final class CaptionController: NSObject, NSMenuItemValidation {
         model.bottomPadding = max(150 + meeting, pillsAtBottom ? reach + 16 : 0)
     }
 
-    private func ensurePanel() {
+    private func ensurePanel(evenIfHidden: Bool = false) {
         if panel == nil {
             let panel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
             panel.isOpaque = false
@@ -406,31 +627,42 @@ final class CaptionController: NSObject, NSMenuItemValidation {
             panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
             let hosting = NSHostingView(rootView: CaptionOverlayView(model: model))
             hosting.autoresizingMask = [.width, .height]
+            // Otherwise the panel shrinks to its content while there is no text,
+            // and the next caption is squeezed into a strip at the left edge.
+            hosting.sizingOptions = []
             panel.contentView = hosting
             self.panel = panel
         }
-        if let screen = PresentationDisplay.screen() {
-            panel?.setFrame(screen.frame, display: true)
-        }
-        panel?.orderFrontRegardless()
+        placePanel()
+        if !hidden || evenIfHidden { panel?.orderFrontRegardless() }
+    }
+
+    private func placePanel() {
+        guard let screen = PresentationDisplay.screen() else { return }
+        panel?.setFrame(screen.frame, display: true)
+        showSpeech()
     }
 
     // MARK: Export
 
-    private func export(_ format: String, segments: [CaptionSegment], name: String) {
+    /// False when nothing was written.
+    @discardableResult
+    private func export(_ format: String, segments: [CaptionSegment], name: String, saving indexes: IndexSet) -> Bool {
         guard !segments.isEmpty else {
             let alert = NSAlert()
             alert.messageText = L10n.t("No captions yet", "還沒有字幕內容")
             alert.informativeText = L10n.t("Turn on live captions and speak, then export again.",
                                            "請先開啟即時字幕並說話，再匯出。")
             alert.runModal()
-            return
+            return false
         }
+        let session = sessionCount
         let panel = NSSavePanel()
         panel.nameFieldStringValue = "\(name).\(format)"
         panel.allowedContentTypes = [UTType(filenameExtension: format) ?? .plainText]
-        NSApp.activate(ignoringOtherApps: true)
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+        FocusReturn.takeFocus()
+        defer { FocusReturn.giveBack() }
+        guard panel.runModal() == .OK, let url = panel.url else { return false }
         let body: String
         switch format {
         case "srt": body = CaptionFormatter.srt(segments)
@@ -439,10 +671,19 @@ final class CaptionController: NSObject, NSMenuItemValidation {
         }
         do {
             try body.write(to: url, atomically: true, encoding: .utf8)
+            if session == sessionCount { saved.formUnion(indexes) }
             ExportFeedback.saved(url)
+            return true
         } catch {
             ExportFeedback.failed(error)
+            return false
         }
+    }
+
+    /// Sentences that would be gone after quitting, the one being spoken now
+    /// included.
+    func unsavedSentences() -> Int {
+        currentTranscript().indices.filter { !saved.contains($0) }.count
     }
 
     private func currentTranscript() -> [CaptionSegment] {
@@ -450,26 +691,92 @@ final class CaptionController: NSObject, NSMenuItemValidation {
         return transcript
     }
 
+    /// A moment in the transcript, to read later what was said since.
+    struct Mark {
+        fileprivate let time: TimeInterval
+        fileprivate let session: Int
+    }
+
+    func mark() -> Mark {
+        Mark(time: transcript.isEmpty && !isRunning ? 0 : Self.now() - sessionStart, session: sessionCount)
+    }
+
+    /// A part of the transcript that can be saved on its own.
+    struct Excerpt {
+        let segments: [CaptionSegment]
+        fileprivate let indexes: IndexSet
+        fileprivate let session: Int
+    }
+
+    /// Everything said since `mark`, timed from there. A transcript started or
+    /// cleared since then belongs to it as a whole.
+    func transcript(since mark: Mark) -> Excerpt {
+        let all = currentTranscript()
+        let origin = mark.session == sessionCount ? mark.time : 0
+        return Excerpt(segments: CaptionFormatter.slice(all, from: origin),
+                       indexes: IndexSet(all.indices.filter { all[$0].end > origin }), session: sessionCount)
+    }
+
+    func markSaved(_ excerpt: Excerpt) {
+        if excerpt.session == sessionCount { saved.formUnion(excerpt.indexes) }
+    }
+
     private static func dateStamp() -> String {
         let f = DateFormatter()
+        // Without it the year follows the Mac's calendar (115 in the Minguo one).
+        f.locale = Locale(identifier: "en_US_POSIX")
         f.dateFormat = "yyyy-MM-dd HH.mm"
         return f.string(from: Date())
     }
 
-    @objc func exportSRT() { export("srt", segments: currentTranscript(), name: "TeachLens Transcript \(Self.dateStamp())") }
-    @objc func exportVTT() { export("vtt", segments: currentTranscript(), name: "TeachLens Transcript \(Self.dateStamp())") }
-    @objc func exportTXT() { export("txt", segments: currentTranscript(), name: "TeachLens Transcript \(Self.dateStamp())") }
+    /// The whole transcript. False when it wasn't saved.
+    @discardableResult
+    func exportTranscript(_ format: String) -> Bool {
+        let all = currentTranscript()
+        return export(format, segments: all, name: "TeachLens Transcript \(Self.dateStamp())", saving: IndexSet(all.indices))
+    }
+
+    @objc func exportSRT() { exportTranscript("srt") }
+    @objc func exportVTT() { exportTranscript("vtt") }
+    @objc func exportTXT() { exportTranscript("txt") }
 
     @objc func exportLastRecording() {
-        guard let range = lastRecording else { return }
-        export("srt", segments: CaptionFormatter.slice(currentTranscript(), from: range.start, to: range.end),
-               name: "TeachLens Recording \(Self.dateStamp())")
+        guard let span = lastRecording else { return }
+        let all = currentTranscript(), end = span.end - sessionStart
+        export("srt", segments: captions(in: span, from: all), name: "TeachLens Recording \(Self.dateStamp())",
+               saving: IndexSet(all.indices.filter { all[$0].end > span.start - sessionStart && all[$0].start < end }))
     }
 
     @objc func clearTranscript() {
+        guard !transcript.isEmpty else { return }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = L10n.t("Clear the transcript?", "要清除逐字稿嗎？")
+        alert.informativeText = L10n.t(
+            "\(transcript.count) sentences will be deleted, with the captions for the last recording. This can’t be undone. Files you exported stay.",
+            "會刪除 \(transcript.count) 句，上一段錄影的字幕也會一起刪除，無法復原。已匯出的檔案不受影響。"
+        )
+        let clear = alert.addButton(withTitle: L10n.t("Clear", "清除"))
+        clear.hasDestructiveAction = true
+        clear.keyEquivalent = ""
+        alert.addButton(withTitle: L10n.t("Cancel", "取消")).keyEquivalent = "\r"
+        FocusReturn.takeFocus()
+        defer { FocusReturn.giveBack() }
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        eraseTranscript()
+    }
+
+    /// Starts the transcript over at zero. The sentence being spoken goes too:
+    /// its time belongs to the old transcript.
+    func eraseTranscript() {
         transcript = []
+        saved = IndexSet()
         lastRecording = nil
+        tracker.reset()
+        speech = ""
         sessionStart = Self.now()
+        startRequest()
+        TeachingState.changed()
     }
 
     @objc private func setLanguage(_ sender: NSMenuItem) {
@@ -508,7 +815,7 @@ final class CaptionController: NSObject, NSMenuItemValidation {
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         switch menuItem.action {
         case #selector(toggle):
-            menuItem.state = isRunning ? .on : .off
+            menuItem.state = isShowing ? .on : .off
         case #selector(setLanguage(_:)):
             menuItem.state = (menuItem.representedObject as? String) == settings.localeIdentifier ? .on : .off
         case #selector(togglePosition):
@@ -524,8 +831,42 @@ final class CaptionController: NSObject, NSMenuItemValidation {
     }
 }
 
+/// Measures caption text in the font it is shown in. Used on the main thread.
+final class CaptionTextMeasure {
+    let fontSize: Double
+    private let font: NSFont
+    private var widths: [String: CGFloat] = [:]
+
+    init(fontSize: Double) {
+        self.fontSize = fontSize
+        let system = NSFont.systemFont(ofSize: fontSize, weight: .semibold)
+        font = system.fontDescriptor.withDesign(.rounded).flatMap { NSFont(descriptor: $0, size: fontSize) } ?? system
+    }
+
+    func width(_ text: String) -> CGFloat {
+        if let known = widths[text] { return known }
+        let width = NSString(string: text).size(withAttributes: [.font: font]).width
+        if widths.count > 4000 { widths.removeAll() }
+        widths[text] = width
+        return width
+    }
+}
+
 struct CaptionOverlayView: View {
     @ObservedObject var model: CaptionOverlayModel
+
+    private static let sideSpace: CGFloat = 80
+    private static let maximumWidth: CGFloat = 1100
+    private static let padding: CGFloat = 20
+    private static let spacing: CGFloat = 12
+    private static let statusWidth: CGFloat = 24
+
+    /// Room for one line of text on a screen this wide.
+    static func textWidth(screenWidth: CGFloat) -> CGFloat {
+        let caption = min(maximumWidth, screenWidth - sideSpace * 2)
+        // Slightly less than there is, so a line never wraps by itself.
+        return max(100, (caption - padding * 2 - spacing - statusWidth) * 0.98)
+    }
 
     var body: some View {
         VStack {
@@ -537,11 +878,12 @@ struct CaptionOverlayView: View {
                 caption
             }
         }
-        .padding(.horizontal, 80)
+        .padding(.horizontal, Self.sideSpace)
         .padding(.top, model.topPadding)
         .padding(.bottom, model.bottomPadding)
         .animation(.easeOut(duration: 0.25), value: model.bottomPadding)
-        .animation(.easeOut(duration: 0.2), value: model.text)
+        // Fades captions in and out; new words appear at once.
+        .animation(.easeOut(duration: 0.2), value: model.text.isEmpty && model.status == nil)
         .allowsHitTesting(false)
     }
 
@@ -549,7 +891,7 @@ struct CaptionOverlayView: View {
     private var caption: some View {
         let text = model.status ?? model.text
         if !text.isEmpty {
-            HStack(alignment: .center, spacing: 12) {
+            HStack(alignment: .center, spacing: Self.spacing) {
                 // Status light (green: listening, orange: problem) and language.
                 VStack(spacing: 4) {
                     Circle()
@@ -559,17 +901,19 @@ struct CaptionOverlayView: View {
                         .font(.system(size: 11, weight: .bold, design: .rounded))
                         .foregroundStyle(.white.opacity(0.75))
                 }
+                .frame(width: Self.statusWidth)
                 .accessibilityHidden(true)
                 Text(text)
                     .font(.system(size: model.fontSize, weight: .semibold, design: .rounded))
                     .foregroundStyle(.white)
                     .multilineTextAlignment(.center)
                     .lineLimit(2)
+                    .truncationMode(.head)
             }
-            .padding(.horizontal, 20)
+            .padding(.horizontal, Self.padding)
             .padding(.vertical, 12)
             .modifier(CaptionBackground())
-            .frame(maxWidth: 1100)
+            .frame(maxWidth: Self.maximumWidth)
             .transition(.opacity)
         }
     }
@@ -586,20 +930,7 @@ private struct CaptionBackground: ViewModifier {
         if reduceTransparency || !KeystrokeGlassSupport.isLiquidGlassAvailable {
             content.background(shape.fill(Color.black.opacity(0.75)))
         } else {
-            glass(content, shape: shape)
+            content.darkGlass(shape)
         }
-    }
-
-    @ViewBuilder
-    private func glass(_ content: Content, shape: RoundedRectangle) -> some View {
-        #if compiler(>=6.2)
-        if #available(macOS 26.0, *) {
-            content.glassEffect(.regular.tint(Color.black.opacity(0.5)), in: shape)
-        } else {
-            content.background(shape.fill(Color.black.opacity(0.75)))
-        }
-        #else
-        content.background(shape.fill(Color.black.opacity(0.75)))
-        #endif
     }
 }

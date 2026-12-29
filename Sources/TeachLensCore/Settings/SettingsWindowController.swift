@@ -24,8 +24,6 @@ private final class LinkButton: NSButton {
 final class SettingsWindowController: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTableViewDelegate {
     private let settingsStore: SettingsStore
     private let onHotKeyChange: () -> Void
-    private let onSuspendHotkeys: () -> Void
-    private let onResumeHotkeys: () -> Void
     private let onRequestMicrophone: () -> Void
     private let onRequestSpeechRecognition: () -> Void
     private let onRequestCamera: () -> Void
@@ -35,7 +33,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTableViewDat
     private let spotlightController: SpotlightController?
     private let teaching: TeachingControllers?
 
-    private static let contentWidth: CGFloat = 540
+    static let contentWidth: CGFloat = 540
     private static let panelHorizontalInset: CGFloat = 28
     private static let wrappedLabelWidth: CGFloat = contentWidth - panelHorizontalInset * 2
 
@@ -45,8 +43,6 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTableViewDat
         store: settingsStore,
         access: userSelectedResourceAccess,
         onHotKeyChange: onHotKeyChange,
-        onSuspendHotkeys: onSuspendHotkeys,
-        onResumeHotkeys: onResumeHotkeys,
         requestMicrophone: onRequestMicrophone,
         requestSpeechRecognition: onRequestSpeechRecognition,
         requestCamera: onRequestCamera,
@@ -66,8 +62,6 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTableViewDat
     init(
         settingsStore: SettingsStore,
         onHotKeyChange: @escaping () -> Void,
-        onSuspendHotkeys: @escaping () -> Void,
-        onResumeHotkeys: @escaping () -> Void,
         onRequestMicrophone: @escaping () -> Void,
         onRequestSpeechRecognition: @escaping () -> Void,
         onRequestCamera: @escaping () -> Void,
@@ -82,8 +76,6 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTableViewDat
         self.spotlightController = spotlightController
         self.settingsStore = settingsStore
         self.onHotKeyChange = onHotKeyChange
-        self.onSuspendHotkeys = onSuspendHotkeys
-        self.onResumeHotkeys = onResumeHotkeys
         self.onRequestMicrophone = onRequestMicrophone
         self.onRequestSpeechRecognition = onRequestSpeechRecognition
         self.onRequestCamera = onRequestCamera
@@ -110,8 +102,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTableViewDat
         guard let window else { return }
         toolModel.reload()
         toolModel.window = window
-        NSApp.activate(ignoringOtherApps: true)
-        window.center()
+        FocusReturn.keepFocus()
         window.makeKeyAndOrderFront(nil)
     }
 
@@ -130,10 +121,22 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTableViewDat
         }
     }
 
+    /// The pane on screen, by its stable id.
+    var selectedPane: String? {
+        guard let group = settingsTabView?.selectedTabViewItem?.identifier as? String else { return nil }
+        guard let switcher = groupSwitchers[group],
+              switcher.members.indices.contains(switcher.control.selectedSegment) else { return group }
+        return switcher.members[switcher.control.selectedSegment]
+    }
+
     func windowWillClose(_ notification: Notification) {
-        // Cancel any in-progress recording (which resumes the global hotkeys if
-        // they were suspended for capture).
-        toolModel.finishRecording()
+        ShortcutCapture.stop()
+    }
+
+    /// Behind another window nobody sees that a shortcut is being recorded, and
+    /// TeachLens's own shortcuts would stay paused.
+    func windowDidResignKey(_ notification: Notification) {
+        ShortcutCapture.stop()
     }
 
     // MARK: - Window construction
@@ -188,7 +191,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTableViewDat
     static func displayTitle(for id: String) -> String {
         switch id {
         case "Check": return L10n.t("Check & Test", "總覽與測試")
-        case "KeysCursor": return L10n.t("Keystrokes & Pointer", "按鍵與游標")
+        case "KeysCursor": return L10n.t("Keys & Pointer", "按鍵與游標")
         case "BoardTimer": return L10n.t("Whiteboard & Timer", "白板與計時")
         case "ZoomDraw": return L10n.t("Zoom & Annotate", "放大與標註")
         case "Capture": return L10n.t("Capture", "擷取")
@@ -250,6 +253,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTableViewDat
             holder.addSubview(view)
             NSLayoutConstraint.activate([
                 view.topAnchor.constraint(equalTo: holder.topAnchor),
+                view.bottomAnchor.constraint(equalTo: holder.bottomAnchor),
                 view.leadingAnchor.constraint(equalTo: holder.leadingAnchor),
                 view.trailingAnchor.constraint(equalTo: holder.trailingAnchor)
             ])
@@ -257,7 +261,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTableViewDat
         }
         NSLayoutConstraint.activate([
             tabs.widthAnchor.constraint(equalToConstant: Self.contentWidth),
-            tabs.heightAnchor.constraint(equalToConstant: tallest + 4)
+            tabs.heightAnchor.constraint(greaterThanOrEqualToConstant: tallest + 4)
         ])
 
         let control = NSSegmentedControl(labels: members.map { Self.displayTitle(for: $0) },
@@ -275,6 +279,8 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTableViewDat
         let stack = NSStackView(views: [control, tabs])
         stack.orientation = .vertical
         stack.alignment = .centerX
+        stack.distribution = .fill
+        control.setContentHuggingPriority(.required, for: .vertical)
         stack.spacing = 10
         stack.edgeInsets = NSEdgeInsets(top: 6, left: 0, bottom: 0, right: 0)
         return stack
@@ -292,9 +298,9 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTableViewDat
         case "Keystrokes": return makeKeystrokesTab()
         case "Spotlight": return makeSpotlightTab()
         case "Check": return hostTeachingPane { CheckAndTestPane(controllers: $0) }
-        case "Captions": return hostTeachingPane { CaptionSettingsPane(controller: $0.captions) }
+        case "Captions": return hostTeachingPane { CaptionSettingsPane(controller: $0.captions, loadAppSettings: { [settingsStore] in settingsStore.load() }) }
         case "Modes": return hostTeachingPane { CourseModeSettingsPane(controller: $0.courseModes) }
-        case "Whiteboard": return hostTeachingPane { WhiteboardSettingsPane(controller: $0.whiteboard) }
+        case "Whiteboard": return hostTeachingPane { WhiteboardSettingsPane(controller: $0.whiteboard, model: self.toolModel) }
         case "Zoom": return hostToolPane(ZoomToolPane(model: toolModel))
         case "Live Zoom": return hostToolPane(LiveZoomToolPane(model: toolModel))
         case "Draw": return hostToolPane(DrawToolPane(model: toolModel))
@@ -317,15 +323,20 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTableViewDat
 
     private func hostTeachingPane<V: View>(_ make: (TeachingControllers) -> V) -> NSView {
         guard let teaching else { return NSView() }
-        return NSHostingView(rootView: make(teaching).frame(width: Self.contentWidth, height: 460))
+        return NSHostingView(rootView: make(teaching).settingsPaneFrame())
     }
 
     /// Rebuilds the window in the newly chosen language.
     func reloadForLanguageChange() {
         let wasVisible = window?.isVisible ?? false
+        let pane = selectedPane
+        ShortcutCapture.stop()
+        window?.setFrameAutosaveName("") // two windows can't share the name
         window?.orderOut(nil)
         window = nil
-        if wasVisible { show() }
+        guard wasVisible else { return }
+        show()
+        if let pane { select(pane: pane) }
     }
 
     private func makeWindow() -> NSWindow {
@@ -361,8 +372,8 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTableViewDat
         tabView.tabViewType = .noTabsNoBorder
         for (label, content) in tabs {
             // The holder is frame-managed so NSTabView resizes it to fill the
-            // content area; the content is pinned to the holder's top so every
-            // tab shares the same top margin regardless of window position.
+            // content area; the content is pinned to all of its edges, so a pane
+            // uses the whole window height before it has to scroll.
             let holder = NSView()
             holder.translatesAutoresizingMaskIntoConstraints = true
             holder.autoresizingMask = [.width, .height]
@@ -371,6 +382,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTableViewDat
             holder.addSubview(content)
             NSLayoutConstraint.activate([
                 content.topAnchor.constraint(equalTo: holder.topAnchor),
+                content.bottomAnchor.constraint(equalTo: holder.bottomAnchor),
                 content.leadingAnchor.constraint(equalTo: holder.leadingAnchor),
                 content.trailingAnchor.constraint(equalTo: holder.trailingAnchor)
             ])
@@ -418,7 +430,6 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTableViewDat
         window.contentViewController = makeSplitViewController(content: container)
         window.isReleasedWhenClosed = false
         window.delegate = self
-        Self.configureAlwaysOnTop(window)
 
         // Size the window to fit the tallest pane, leaving room for the sidebar
         // alongside it and keeping it tall enough that the sidebar's full pane
@@ -431,6 +442,9 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTableViewDat
             width: max(fitting.width + Self.sidebarWidth, 480),
             height: max(fitting.height, sidebarNeededHeight, 360)
         ))
+        // Opens where the teacher last left it.
+        if !window.setFrameUsingName(Self.frameName) { window.center() }
+        window.setFrameAutosaveName(Self.frameName)
         return window
     }
 
@@ -473,6 +487,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTableViewDat
         let scrollView = NSScrollView()
         scrollView.documentView = tableView
         scrollView.hasVerticalScroller = true
+        scrollView.autohidesScrollers = true
         scrollView.drawsBackground = false
         scrollView.automaticallyAdjustsContentInsets = true
 
@@ -498,14 +513,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTableViewDat
         return container
     }
 
-    /// Configures the settings window to behave like the Windows Options dialog:
-    /// it floats above other windows so it can never get lost behind them. If it
-    /// did, TeachLens's hotkeys (suspended while the dialog is open) would stay
-    /// suspended and the app would appear broken with no obvious way to recover.
-    static func configureAlwaysOnTop(_ window: NSWindow) {
-        window.level = .floating
-        window.hidesOnDeactivate = false
-    }
+    private static let frameName = "TeachLensSettings"
 
     private func makeTabItem(label: String, view: NSView) -> NSTabViewItem {
         let item = NSTabViewItem(identifier: label)
@@ -618,9 +626,10 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTableViewDat
         settingsTabView.selectTabViewItem(withIdentifier: id)
     }
 
-    /// Two short lines: version + commit, and the fork credit link.
+    /// Two short lines: the version and the fork credit link. The commit, too long
+    /// for the sidebar, is in Check & Test.
     private func makeFooter(maxWidth: CGFloat) -> NSView {
-        let title = makeLabel("\(AppInfo.productName) \(AppInfo.version) · \(AppInfo.commit)")
+        let title = makeLabel("\(AppInfo.productName) \(AppInfo.version)")
         title.font = NSFont.systemFont(ofSize: 11, weight: .medium)
         title.textColor = .secondaryLabelColor
         title.alignment = .center
@@ -668,7 +677,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTableViewDat
             controller: keystrokeController,
             loadAppSettings: { store.load() }
         )
-        .frame(width: Self.contentWidth, height: 460)
+        .settingsPaneFrame()
         return NSHostingView(rootView: pane)
     }
 
@@ -676,7 +685,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTableViewDat
         guard let spotlightController else { return NSView() }
         let store = settingsStore
         let pane = SpotlightSettingsPane(controller: spotlightController, loadAppSettings: { store.load() })
-            .frame(width: Self.contentWidth, height: 460)
+            .settingsPaneFrame()
         return NSHostingView(rootView: pane)
     }
 
@@ -685,5 +694,13 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTableViewDat
     static func fontSamplePreviewFont(name: String, size: CGFloat) -> NSFont {
         let previewSize = min(max(size, 12), 36)
         return AnnotationController.typingFont(named: name, size: previewSize)
+    }
+}
+
+extension View {
+    /// The size every settings pane shares: fixed width, and as tall as the window allows.
+    func settingsPaneFrame() -> some View {
+        frame(width: SettingsWindowController.contentWidth)
+            .frame(minHeight: 460, idealHeight: 460, maxHeight: .infinity)
     }
 }

@@ -25,8 +25,8 @@ enum KeystrokePlatform: String, Codable, CaseIterable, Sendable {
 
     var title: String {
         switch self {
-        case .mac: return L10n.t("Mac first, Windows below", "Mac 為主、Windows 為輔")
-        case .windows: return L10n.t("Windows first, Mac below", "Windows 為主、Mac 為輔")
+        case .mac: return L10n.t("Mainly Mac Shortcuts", "主要顯示 Mac")
+        case .windows: return L10n.t("Mainly Windows Shortcuts", "主要顯示 Windows")
         }
     }
 
@@ -156,13 +156,16 @@ struct KeystrokeSettings: Codable, Equatable, Sendable {
     }
 
     /// How far from its edge the HUD reaches (edge distance plus the newest
-    /// pill, the Windows line and any history), so captions can keep clear.
+    /// pill, its Windows line and caption, and any history), so captions can
+    /// keep clear.
     var occupiedHeight: Double {
         guard enabled else { return 0 }
         let s = min(max(scale, 0.5), 3)
-        var height = margin + meetingInset + 60 * s
-        if windowsEquivalent { height += 34 * s }
-        if showHistory { height += Double(max(0, maxHistory - 1)) * 58 * s }
+        // A pill, and the Windows line under it.
+        let pill = (windowsEquivalent ? 60 + 34 : 60) * s
+        var height = margin + meetingInset + pill
+        if customShortcuts.contains(where: { !$0.label.trimmingCharacters(in: .whitespaces).isEmpty }) { height += 36 * s }
+        if showHistory { height += Double(max(0, maxHistory - 1)) * (pill + 8 * s) }
         return height
     }
 
@@ -175,7 +178,8 @@ struct KeystrokeSettings: Codable, Equatable, Sendable {
             showMouseEvents: showMouseEvents,
             lingerDuration: max(0.5, lingerSeconds),
             dragThreshold: dragThreshold,
-            extraKeys: customShortcuts.reduce(into: Set<String>()) { $0.formUnion($1.leadingKeys) }
+            extraKeys: customShortcuts.reduce(into: Set<String>()) { $0.formUnion($1.leadingKeys) },
+            shiftShortcuts: Set(customShortcuts.map(\.keySet).filter { $0.count == 2 && $0.contains(KeyName.shiftLeft) })
         )
     }
 

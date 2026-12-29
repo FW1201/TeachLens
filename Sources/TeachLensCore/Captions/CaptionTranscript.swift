@@ -25,6 +25,26 @@ enum CaptionFormatter {
         }
     }
 
+    /// Like `slice`, for a recording with paused stretches: what was said during
+    /// a pause isn't in the video, and everything after it moves up.
+    static func slice(_ segments: [CaptionSegment], from origin: TimeInterval, to end: TimeInterval? = nil,
+                      without pauses: [ClosedRange<TimeInterval>]) -> [CaptionSegment] {
+        guard !pauses.isEmpty else { return slice(segments, from: origin, to: end) }
+        /// The place of a moment in the video.
+        func recorded(_ time: TimeInterval) -> TimeInterval {
+            pauses.reduce(time - origin) { left, pause in
+                left - max(0, min(time, pause.upperBound) - max(origin, pause.lowerBound))
+            }
+        }
+        return segments.compactMap { segment in
+            let from = max(origin, segment.start), to = min(segment.end, end ?? segment.end)
+            guard to > from else { return nil }
+            let start = recorded(from), stop = recorded(to)
+            guard stop - start > 0.05 else { return nil }
+            return CaptionSegment(start: start, end: max(stop, start + 0.2), text: segment.text)
+        }
+    }
+
     static func timestamp(_ seconds: TimeInterval, separator: Character) -> String {
         let totalMs = Int((max(0, seconds) * 1000).rounded())
         let ms = totalMs % 1000

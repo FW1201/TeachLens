@@ -1,16 +1,19 @@
 import AppKit
+import QuartzCore
 import SwiftUI
 import UniformTypeIdentifiers
 
 enum WhiteboardTool: String, CaseIterable, Sendable {
-    case pen, highlighter, laser, eraser
-    case line, arrow, rectangle, text
+    case pen, highlighter, laser, eraser, move
+    case line, arrow, rectangle, ellipse, text
 
     /// The drawing tools on the bar; shapes and text sit in one menu.
     static let barTools: [WhiteboardTool] = [.pen, .highlighter, .laser]
-    static let shapeTools: [WhiteboardTool] = [.line, .arrow, .rectangle, .text]
+    static let shapeTools: [WhiteboardTool] = [.line, .arrow, .rectangle, .ellipse, .text]
 
     var isShape: Bool { Self.shapeTools.contains(self) }
+    /// Whether colour and width mean anything to the tool.
+    var usesColor: Bool { self != .eraser && self != .laser && self != .move }
 
     var title: String {
         switch self {
@@ -18,9 +21,11 @@ enum WhiteboardTool: String, CaseIterable, Sendable {
         case .highlighter: return L10n.t("Highlighter", "螢光筆")
         case .laser: return L10n.t("Laser Pointer", "雷射筆")
         case .eraser: return L10n.t("Eraser", "橡皮擦")
+        case .move: return L10n.t("Move", "移動")
         case .line: return L10n.t("Line", "直線")
         case .arrow: return L10n.t("Arrow", "箭頭")
         case .rectangle: return L10n.t("Box", "方框")
+        case .ellipse: return L10n.t("Ellipse", "圓形")
         case .text: return L10n.t("Text", "文字")
         }
     }
@@ -31,9 +36,11 @@ enum WhiteboardTool: String, CaseIterable, Sendable {
         case .highlighter: return "highlighter"
         case .laser: return "wand.and.rays"
         case .eraser: return "eraser"
+        case .move: return "hand.draw"
         case .line: return "line.diagonal"
         case .arrow: return "arrow.up.right"
         case .rectangle: return "rectangle"
+        case .ellipse: return "circle"
         case .text: return "textformat"
         }
     }
@@ -44,7 +51,9 @@ enum WhiteboardTool: String, CaseIterable, Sendable {
         case .highlighter: return "H"
         case .laser: return "L"
         case .eraser: return "E"
+        case .move: return "V"
         case .arrow: return "A"
+        case .ellipse: return "O"
         case .text: return "T"
         default: return nil
         }
@@ -55,6 +64,7 @@ enum WhiteboardTool: String, CaseIterable, Sendable {
         case .line: return .line
         case .arrow: return .arrow
         case .rectangle: return .rectangle
+        case .ellipse: return .ellipse
         case .text: return .text
         default: return .free
         }
@@ -68,7 +78,12 @@ final class WhiteboardModel: ObservableObject {
     @Published var color: WhiteboardColor = WhiteboardColor.palette[0]
     @Published var width: Double = 4
     @Published private(set) var canUndo = false
+    @Published private(set) var canRedo = false
     private var undoStack: [WhiteboardDocument] = []
+    /// What Undo took back, until something new is drawn.
+    private var redoStack: [WhiteboardDocument] = []
+    /// What the last checkpoint dropped, in case nothing changed after all.
+    private var droppedRedo: [WhiteboardDocument] = []
 
     static let widths: [Double] = [2, 4, 8, 12]
 
@@ -79,7 +94,9 @@ final class WhiteboardModel: ObservableObject {
     func checkpoint() {
         undoStack.append(document)
         if undoStack.count > 100 { undoStack.removeFirst() }
-        if !canUndo { canUndo = true }
+        droppedRedo = redoStack
+        redoStack = []
+        updateHistory()
     }
 
     /// Drops the checkpoint taken for a gesture that changed nothing (an eraser
@@ -87,35 +104,98 @@ final class WhiteboardModel: ObservableObject {
     func discardCheckpointIfUnchanged() {
         guard let last = undoStack.last, last == document else { return }
         undoStack.removeLast()
-        canUndo = !undoStack.isEmpty
+        redoStack = droppedRedo
+        droppedRedo = []
+        updateHistory()
+    }
+
+    private func updateHistory() {
+        if canUndo == undoStack.isEmpty { canUndo = !undoStack.isEmpty }
+        if canRedo == redoStack.isEmpty { canRedo = !redoStack.isEmpty }
+    }
+
+    /// Erases around `point`. Touching nothing publishes nothing, so moving the
+    /// eraser over empty paper costs no redraw.
+    func erase(at point: CGPoint, radius: Double) -> Bool {
+        guard document.hasStroke(at: point, radius: radius) else { return false }
+        document.erase(at: point, radius: radius)
+        return true
     }
 
     func undo() {
         guard let last = undoStack.popLast() else { return }
+        redoStack.append(document)
         document = last
-        canUndo = !undoStack.isEmpty
+        updateHistory()
+    }
+
+    func redo() {
+        guard let next = redoStack.popLast() else { return }
+        undoStack.append(document)
+        document = next
+        updateHistory()
+    }
+}
+
+/// The stroke in progress and the laser, on a clear layer above the page. A
+/// drag redraws only the part of this layer that changed.
+@MainActor
+final class WhiteboardInkView: NSView {
+    var stroke: WhiteboardStroke?
+    var laser = LaserTrail()
+    /// The page's place in this view; canvas points are scaled into it.
+    var pageRect: CGRect = .zero { didSet { if pageRect != oldValue { needsDisplay = true } } }
+
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    private var scale: CGFloat { pageRect.width / WhiteboardDocument.canvasSize.width }
+
+    /// Redraws a part given in canvas coordinates.
+    func invalidate(_ canvas: CGRect) {
+        guard !canvas.isNull, !canvas.isEmpty else { return }
+        setNeedsDisplay(CGRect(x: pageRect.minX + canvas.minX * scale, y: pageRect.minY + canvas.minY * scale,
+                               width: canvas.width * scale, height: canvas.height * scale).insetBy(dx: -2, dy: -2))
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard stroke != nil || !laser.isEmpty, let context = NSGraphicsContext.current?.cgContext else { return }
+        context.saveGState()
+        context.clip(to: pageRect)
+        context.translateBy(x: pageRect.minX, y: pageRect.minY)
+        context.scaleBy(x: scale, y: scale)
+        context.setLineCap(.round)
+        context.setLineJoin(.round)
+        if let stroke { WhiteboardRenderer.stroke(stroke, in: context) }
+        laser.draw(in: context, now: ProcessInfo.processInfo.systemUptime)
+        context.restoreGState()
     }
 }
 
 /// The drawing surface. Maps the view to the fixed page canvas (aspect fit).
 ///
-/// Performance: the page (background, screenshot and finished strokes) is
-/// rendered once into a bitmap at the view's pixel size and reused, so a drag
-/// only draws that bitmap plus the stroke in progress instead of decoding the
-/// screenshot and re-stroking every line on every mouse event.
+/// Performance: the page lives in a bitmap at the view's pixel size. A finished
+/// stroke is added to it, so its cost doesn't grow with the page; only undo,
+/// erasing or another page start the bitmap over. The stroke in progress and
+/// the laser are drawn by `WhiteboardInkView`, so a drag doesn't touch the page.
 final class WhiteboardCanvasView: NSView, NSTextFieldDelegate {
     var model: WhiteboardModel?
     var onChange: (() -> Void)?
-    private var activeStroke: WhiteboardStroke?
+    private let ink = WhiteboardInkView(frame: .zero)
     private var cachedPage: WhiteboardPage?
     private var cachedPixelSize: CGSize = .zero
+    private var cachedContext: CGContext?
     private var cachedImage: CGImage?
+    /// The decoded screenshot of the page last drawn.
+    private var screenshot: (data: Data, image: CGImage)?
+    /// How often the bitmap was started over; self-tests check that adding a
+    /// stroke doesn't.
+    private(set) var fullPageDraws = 0
 
-    /// Laser trails: points with the time they were drawn. They fade and are
-    /// never saved.
-    private var laserTrails: [[(point: CGPoint, time: TimeInterval)]] = []
-    private var laserTimer: Timer?
-    static let laserLife: TimeInterval = 1.2
+    private var laserLink: CADisplayLink?
+
+    /// The stroke being moved: its place on the page, and where it was grabbed.
+    private var moving: (index: Int, stroke: WhiteboardStroke, grab: CGPoint)?
 
     /// The text box being typed into, and where (canvas coordinates).
     private var textField: NSTextField?
@@ -126,6 +206,21 @@ final class WhiteboardCanvasView: NSView, NSTextFieldDelegate {
     /// Pointer moves shorter than this (canvas points) don't add a point.
     static let minimumPointSpacing: CGFloat = 1.2
     static let eraserRadius: Double = 14
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        addSubview(ink)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        ink.frame = bounds
+        ink.pageRect = pageRect
+    }
 
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
@@ -156,26 +251,45 @@ final class WhiteboardCanvasView: NSView, NSTextFieldDelegate {
 
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
-        cachedImage = nil
+        cachedContext = nil
         needsDisplay = true
     }
 
-    private func pageImage(_ page: WhiteboardPage, pixelSize: CGSize) -> CGImage? {
-        if let cachedImage, cachedPixelSize == pixelSize, cachedPage == page { return cachedImage }
-        let width = Int(pixelSize.width), height = Int(pixelSize.height)
-        guard width > 0, height > 0,
-              let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
-                                      space: CGColorSpaceCreateDeviceRGB(),
-                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
-        context.interpolationQuality = .high
-        context.translateBy(x: 0, y: CGFloat(height))
-        context.scaleBy(x: CGFloat(width) / WhiteboardDocument.canvasSize.width,
-                        y: -CGFloat(height) / WhiteboardDocument.canvasSize.height)
-        WhiteboardRenderer.draw(page, in: context)
-        cachedImage = context.makeImage()
+    /// The page as a bitmap, brought up to date with as little drawing as possible.
+    func pageImage(_ page: WhiteboardPage, pixelSize: CGSize) -> CGImage? {
+        if let cachedContext, cachedPixelSize == pixelSize, let old = cachedPage,
+           old.background == page.background, old.imagePNG == page.imagePNG,
+           page.strokes.starts(with: old.strokes) {
+            if page.strokes.count == old.strokes.count, let cachedImage { return cachedImage }
+            cachedImage = nil
+            WhiteboardRenderer.draw(page.strokes[old.strokes.count...], in: cachedContext)
+        } else {
+            let width = Int(pixelSize.width), height = Int(pixelSize.height)
+            guard width > 0, height > 0,
+                  let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                          space: CGColorSpaceCreateDeviceRGB(),
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+            context.interpolationQuality = .high
+            context.translateBy(x: 0, y: CGFloat(height))
+            context.scaleBy(x: CGFloat(width) / WhiteboardDocument.canvasSize.width,
+                            y: -CGFloat(height) / WhiteboardDocument.canvasSize.height)
+            WhiteboardRenderer.drawBackground(page, screenshot: decodedScreenshot(page), in: context)
+            WhiteboardRenderer.draw(page.strokes[...], in: context)
+            cachedContext = context
+            cachedPixelSize = pixelSize
+            fullPageDraws += 1
+        }
         cachedPage = page
-        cachedPixelSize = pixelSize
+        cachedImage = cachedContext?.makeImage()
         return cachedImage
+    }
+
+    private func decodedScreenshot(_ page: WhiteboardPage) -> CGImage? {
+        guard let data = page.imagePNG else { return nil }
+        if let screenshot, screenshot.data == data { return screenshot.image }
+        guard let image = WhiteboardRenderer.screenshot(of: page) else { return nil }
+        screenshot = (data, image)
+        return image
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -195,7 +309,10 @@ final class WhiteboardCanvasView: NSView, NSTextFieldDelegate {
         context.saveGState()
         context.addPath(CGPath(roundedRect: rect, cornerWidth: 6, cornerHeight: 6, transform: nil))
         context.clip()
-        if let image = pageImage(model.document.currentPage,
+        var page = model.document.currentPage
+        // The stroke being moved is drawn on the layer above.
+        if let moving, page.strokes.indices.contains(moving.index) { page.strokes.remove(at: moving.index) }
+        if let image = pageImage(page,
                                  pixelSize: CGSize(width: rect.width * backing, height: rect.height * backing)) {
             // The bitmap is upright; flip locally because this view is flipped.
             context.saveGState()
@@ -204,56 +321,51 @@ final class WhiteboardCanvasView: NSView, NSTextFieldDelegate {
             context.draw(image, in: CGRect(origin: .zero, size: rect.size))
             context.restoreGState()
         }
-        context.translateBy(x: rect.minX, y: rect.minY)
-        context.scaleBy(x: canvasScale, y: canvasScale)
-        context.setLineCap(.round)
-        context.setLineJoin(.round)
-        if let activeStroke {
-            WhiteboardRenderer.stroke(activeStroke, in: context)
-        }
-        drawLaser(in: context)
         context.restoreGState()
     }
 
-    // MARK: Laser
+    // MARK: Ink
 
-    private func drawLaser(in context: CGContext) {
-        guard !laserTrails.isEmpty else { return }
-        let now = ProcessInfo.processInfo.systemUptime
-        for trail in laserTrails {
-            for (a, b) in zip(trail, trail.dropFirst()) {
-                let age = now - b.time
-                guard age < Self.laserLife else { continue }
-                let alpha = CGFloat(1 - age / Self.laserLife)
-                context.setStrokeColor(CGColor(red: 1, green: 0.15, blue: 0.2, alpha: alpha * 0.35))
-                context.setLineWidth(16)
-                context.strokeLineSegments(between: [a.point, b.point])
-                context.setStrokeColor(CGColor(red: 1, green: 0.15, blue: 0.2, alpha: alpha))
-                context.setLineWidth(6)
-                context.strokeLineSegments(between: [a.point, b.point])
-            }
+    /// Shows the stroke in progress (nil removes it).
+    private func setActiveStroke(_ stroke: WhiteboardStroke?, changed: CGRect) {
+        ink.stroke = stroke
+        ink.invalidate(changed)
+    }
+
+    private func startLaser() {
+        guard laserLink == nil else { return }
+        let link = displayLink(target: self, selector: #selector(laserTick(_:)))
+        link.add(to: .main, forMode: .common)
+        laserLink = link
+    }
+
+    private func stopLaser() {
+        laserLink?.invalidate()
+        laserLink = nil
+        ink.laser.clear()
+        ink.needsDisplay = true
+    }
+
+    @objc private func laserTick(_ link: CADisplayLink) {
+        let before = ink.laser.rect
+        ink.laser.fade(now: ProcessInfo.processInfo.systemUptime)
+        ink.invalidate(before.union(ink.laser.rect))
+        if ink.laser.isEmpty { stopLaser() }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        // The display link keeps its target alive, so it must not outlive the window.
+        if window == nil {
+            stopLaser()
+            setGestureActive(false)
         }
     }
 
-    private func startLaserTimer() {
-        guard laserTimer == nil else { return }
-        let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.laserTick() }
-        }
-        RunLoop.main.add(timer, forMode: .common)
-        laserTimer = timer
-    }
-
-    private func laserTick() {
-        let now = ProcessInfo.processInfo.systemUptime
-        laserTrails = laserTrails
-            .map { trail in trail.filter { now - $0.time < Self.laserLife } }
-            .filter { !$0.isEmpty }
-        needsDisplay = true
-        if laserTrails.isEmpty {
-            laserTimer?.invalidate()
-            laserTimer = nil
-        }
+    /// While drawing, macOS delivers every pointer position instead of merging
+    /// the ones between two screen refreshes.
+    private func setGestureActive(_ active: Bool) {
+        NSEvent.isMouseCoalescingEnabled = !active
     }
 
     // MARK: Text
@@ -318,66 +430,108 @@ final class WhiteboardCanvasView: NSView, NSTextFieldDelegate {
         let point = canvasPoint(event)
         switch model.tool {
         case .laser:
-            laserTrails.append([(point, ProcessInfo.processInfo.systemUptime)])
-            startLaserTimer()
+            ink.laser.begin(at: point, now: ProcessInfo.processInfo.systemUptime)
+            setGestureActive(true)
+            startLaser()
             return
         case .text:
             beginText(at: point)
             return
+        case .move:
+            guard let index = model.document.currentPage.topStroke(at: point) else { return }
+            let stroke = model.document.currentPage.strokes[index]
+            moving = (index, stroke, point)
+            setActiveStroke(stroke, changed: stroke.paintedRect)
+            needsDisplay = true
+            NSCursor.closedHand.set()
+            return
         default:
             break
         }
+        setGestureActive(true)
         model.checkpoint()
         switch model.tool {
         case .eraser:
-            model.document.erase(at: point, radius: Self.eraserRadius)
-        case .line, .arrow, .rectangle:
-            activeStroke = WhiteboardStroke(points: [point, point], color: model.color, width: model.width,
-                                            isHighlighter: false, kind: model.tool.strokeKind)
+            erase(at: point)
+        case .line, .arrow, .rectangle, .ellipse:
+            setActiveStroke(WhiteboardStroke(points: [point, point], color: model.color, width: model.width,
+                                             isHighlighter: false, kind: model.tool.strokeKind), changed: .null)
         case .pen, .highlighter:
             let highlighter = model.tool == .highlighter
-            activeStroke = WhiteboardStroke(points: [point], color: model.color,
-                                            width: highlighter ? max(16, model.width * 4) : model.width,
-                                            isHighlighter: highlighter)
-        case .laser, .text:
+            let stroke = WhiteboardStroke(points: [point], color: model.color,
+                                          width: highlighter ? max(16, model.width * 4) : model.width,
+                                          isHighlighter: highlighter)
+            setActiveStroke(stroke, changed: stroke.paintedRect)
+        case .laser, .text, .move:
             break
         }
-        needsDisplay = true
     }
 
     override func mouseDragged(with event: NSEvent) {
         guard let model else { return }
         let point = canvasPoint(event)
-        switch model.tool {
-        case .eraser:
-            model.document.erase(at: point, radius: Self.eraserRadius)
-            needsDisplay = true
-        case .laser:
-            guard !laserTrails.isEmpty else { return }
-            laserTrails[laserTrails.count - 1].append((point, ProcessInfo.processInfo.systemUptime))
-            needsDisplay = true
-        case .line, .arrow, .rectangle:
-            guard var stroke = activeStroke else { return }
-            stroke.points[stroke.points.count - 1] = point
-            activeStroke = stroke
-            needsDisplay = true
-        case .pen, .highlighter:
-            guard var stroke = activeStroke else { return }
-            // Skip sub-pixel moves: high-rate trackpads send many, and every
-            // point costs memory, save time and drawing time later.
-            if let last = stroke.points.last,
-               hypot(point.x - last.x, point.y - last.y) < Self.minimumPointSpacing { return }
-            stroke.points.append(point)
-            activeStroke = stroke
-            needsDisplay = true
-        case .text:
-            break
+        if model.tool == .eraser {
+            erase(at: point)
+        } else if model.tool == .laser {
+            guard ink.laser.isHeld else { return }
+            ink.laser.add(point, now: ProcessInfo.processInfo.systemUptime)
+        } else if let moving {
+            let before = ink.stroke?.paintedRect ?? .null
+            let moved = moving.stroke.moved(from: moving.grab, to: point)
+            setActiveStroke(moved, changed: before.union(moved.paintedRect))
+        } else if var stroke = ink.stroke {
+            // Let go of the drawn copy so adding a point doesn't duplicate them all.
+            ink.stroke = nil
+            var changed = CGRect.null
+            if stroke.kind == .free {
+                StrokePath.append(point, to: &stroke.points, spacing: Self.minimumPointSpacing)
+                // A new point bends the curve back to the two before it.
+                var tail = stroke
+                tail.points = Array(stroke.points.suffix(4))
+                changed = tail.paintedRect
+            } else {
+                changed = stroke.paintedRect
+                stroke.points[stroke.points.count - 1] = point
+                changed = changed.union(stroke.paintedRect)
+            }
+            setActiveStroke(stroke, changed: changed)
         }
     }
 
+    private func finishMoving(_ index: Int) {
+        moving = nil
+        window?.invalidateCursorRects(for: self)
+        guard let model, let stroke = ink.stroke else { return }
+        setActiveStroke(nil, changed: stroke.paintedRect)
+        needsDisplay = true
+        guard model.document.currentPage.strokes.indices.contains(index),
+              model.document.currentPage.strokes[index] != stroke else { return }
+        model.checkpoint()
+        model.document.currentPage.strokes[index] = stroke
+        onChange?()
+    }
+
+    override func resetCursorRects() {
+        if model?.tool == .move { addCursorRect(pageRect, cursor: .openHand) }
+    }
+
+    private func erase(at point: CGPoint) {
+        if model?.erase(at: point, radius: Self.eraserRadius) == true { needsDisplay = true }
+    }
+
     override func mouseUp(with event: NSEvent) {
-        guard let model, model.tool != .laser, model.tool != .text else { return }
-        if let stroke = activeStroke {
+        setGestureActive(false)
+        guard let model else { return }
+        if ink.laser.isHeld {
+            ink.laser.isHeld = false
+            return
+        }
+        if let moving {
+            finishMoving(moving.index)
+            return
+        }
+        guard model.tool != .laser, model.tool != .text, model.tool != .move else { return }
+        if let stroke = ink.stroke {
             let first = stroke.points.first ?? .zero, last = stroke.points.last ?? .zero
             // A shape needs a real drag; a click without one adds nothing.
             if stroke.kind == .free || hypot(last.x - first.x, last.y - first.y) > 3 {
@@ -385,7 +539,7 @@ final class WhiteboardCanvasView: NSView, NSTextFieldDelegate {
             } else {
                 model.discardCheckpointIfUnchanged()
             }
-            activeStroke = nil
+            setActiveStroke(nil, changed: stroke.paintedRect)
         } else {
             model.discardCheckpointIfUnchanged()
         }
@@ -394,18 +548,22 @@ final class WhiteboardCanvasView: NSView, NSTextFieldDelegate {
     }
 
     override func keyDown(with event: NSEvent) {
-        guard let model else { return super.keyDown(with: event) }
-        let command = event.modifierFlags.contains(.command)
+        // ⌘A, ⌘P and the like belong to the menus and the system, not to a tool.
+        guard let model, event.modifierFlags.isDisjoint(with: [.command, .control, .option]) else {
+            return super.keyDown(with: event)
+        }
+        // Not while a stroke is on its way: another page would get it.
+        guard moving == nil, ink.stroke == nil else { return }
         switch Int(event.keyCode) {
         case 123: model.document.go(-1)            // ←
         case 124: model.document.go(1)             // →
-        case 6 where command:                      // ⌘Z
-            model.undo()
         case 35: model.tool = .pen                 // P
         case 4: model.tool = .highlighter          // H
         case 37: model.tool = .laser               // L
         case 14: model.tool = .eraser              // E
+        case 9: model.tool = .move                 // V
         case 0: model.tool = .arrow                // A
+        case 31: model.tool = .ellipse             // O
         case 17: model.tool = .text                // T
         default:
             super.keyDown(with: event)
@@ -421,7 +579,7 @@ struct WhiteboardCanvas: NSViewRepresentable {
     let onChange: () -> Void
 
     func makeNSView(context: Context) -> WhiteboardCanvasView {
-        let view = WhiteboardCanvasView()
+        let view = WhiteboardCanvasView(frame: .zero)
         view.model = model
         view.onChange = onChange
         return view
@@ -430,6 +588,7 @@ struct WhiteboardCanvas: NSViewRepresentable {
     func updateNSView(_ view: WhiteboardCanvasView, context: Context) {
         view.model = model
         view.needsDisplay = true
+        view.window?.invalidateCursorRects(for: view)
     }
 }
 
@@ -462,7 +621,7 @@ struct WhiteboardView: View {
     // MARK: Tool bar
 
     private func toolHelp(_ tool: WhiteboardTool) -> String {
-        tool.key.map { "\(tool.title)（\($0)）" } ?? tool.title
+        tool.key.map { L10n.t("\(tool.title) (\($0))", "\(tool.title)（\($0)）") } ?? tool.title
     }
 
     private func toolButton(_ tool: WhiteboardTool, index: Int) -> some View {
@@ -478,9 +637,7 @@ struct WhiteboardView: View {
         let current = model.tool.isShape ? model.tool : nil
         return Menu {
             ForEach(WhiteboardTool.shapeTools, id: \.self) { tool in
-                Button { model.tool = tool } label: {
-                    Label(toolHelp(tool), systemImage: tool == current ? "checkmark" : tool.symbol)
-                }
+                MenuChoice(toolHelp(tool), tool.symbol, isOn: tool == current) { model.tool = tool }
             }
         } label: {
             Image(systemName: current?.symbol ?? "square.on.circle")
@@ -500,6 +657,7 @@ struct WhiteboardView: View {
             }
             shapesMenu.staggered(3)
             toolButton(.eraser, index: 4)
+            toolButton(.move, index: 5)
 
             ChromeDivider()
 
@@ -508,7 +666,7 @@ struct WhiteboardView: View {
                     swatch(color, index: index)
                 }
             }
-            .opacity(model.tool == .eraser || model.tool == .laser ? 0.45 : 1)
+            .opacity(model.tool.usesColor ? 1 : 0.45)
 
             ChromeDivider()
 
@@ -524,9 +682,16 @@ struct WhiteboardView: View {
                 .help(L10n.t("Undo (⌘Z)", "復原（⌘Z）"))
                 .accessibilityLabel(L10n.t("Undo", "復原"))
                 .staggered(14)
+            Button { model.redo(); onChange() } label: { Image(systemName: "arrow.uturn.forward") }
+                .buttonStyle(ChromeIconButtonStyle())
+                .keyboardShortcut("z", modifiers: [.command, .shift])
+                .disabled(!model.canRedo)
+                .help(L10n.t("Redo (⇧⌘Z)", "重做（⇧⌘Z）"))
+                .accessibilityLabel(L10n.t("Redo", "重做"))
+                .staggered(14)
             Button(action: onInsertScreenshot) { Image(systemName: "camera.viewfinder") }
                 .buttonStyle(ChromeIconButtonStyle())
-                .help(L10n.t("Insert Screenshot as New Page", "插入螢幕截圖為新頁面"))
+                .help(L10n.t("Insert a screenshot (⌘V pastes a picture or text)", "插入螢幕截圖（⌘V 可貼上圖片或文字）"))
                 .accessibilityLabel(L10n.t("Insert Screenshot", "插入螢幕截圖"))
                 .staggered(15)
             Button(action: onToggleFullScreen) { Image(systemName: "arrow.up.left.and.arrow.down.right") }
@@ -556,10 +721,10 @@ struct WhiteboardView: View {
     }
 
     private func swatch(_ color: WhiteboardColor, index: Int) -> some View {
-        let selected = model.color == color && model.tool != .eraser && model.tool != .laser
+        let selected = model.color == color && model.tool.usesColor
         return Button {
             model.color = color
-            if model.tool == .eraser || model.tool == .laser { model.tool = .pen }
+            if !model.tool.usesColor { model.tool = .pen }
         } label: {
             Circle()
                 .fill(Color(cgColor: color.cgColor))
@@ -580,15 +745,9 @@ struct WhiteboardView: View {
     private var widthMenu: some View {
         Menu {
             ForEach(WhiteboardModel.widths, id: \.self) { width in
-                Button {
+                MenuChoice(Self.widthTitle(width), isOn: model.width == width) {
                     model.width = width
-                    if model.tool == .eraser || model.tool == .laser { model.tool = .pen }
-                } label: {
-                    if model.width == width {
-                        Label(Self.widthTitle(width), systemImage: "checkmark")
-                    } else {
-                        Text(Self.widthTitle(width))
-                    }
+                    if !model.tool.usesColor { model.tool = .pen }
                 }
             }
         } label: {
@@ -616,13 +775,11 @@ struct WhiteboardView: View {
         let current = model.document.currentPage.background
         return Menu {
             ForEach(WhiteboardBackground.allCases, id: \.self) { background in
-                Button {
+                MenuChoice(background.title, background.symbol, isOn: background == current) {
                     guard background != model.document.currentPage.background else { return }
                     model.checkpoint()
                     model.document.currentPage.background = background
                     onChange()
-                } label: {
-                    Label(background.title, systemImage: background == current ? "checkmark" : background.symbol)
                 }
             }
         } label: {
@@ -674,6 +831,11 @@ struct WhiteboardView: View {
                 .accessibilityLabel(L10n.t("New Page", "新增頁面"))
             Menu {
                 Button {
+                    model.checkpoint(); model.document.duplicateCurrentPage(); onChange()
+                } label: {
+                    Label(L10n.t("Duplicate Page", "複製本頁"), systemImage: "plus.square.on.square")
+                }
+                Button {
                     model.checkpoint()
                     model.document.currentPage.strokes = []
                     model.document.currentPage.imagePNG = nil
@@ -709,7 +871,9 @@ private struct WhiteboardPagesView: View {
     var body: some View {
         ScrollView(.horizontal) {
             HStack(spacing: 10) {
-                ForEach(Array(thumbnails.enumerated()), id: \.offset) { index, image in
+                // Counted from the pages: the popover takes its size before the
+                // pictures are ready.
+                ForEach(model.document.pages.indices, id: \.self) { index in
                     let current = index == model.document.currentIndex
                     Button {
                         model.document.currentIndex = index
@@ -717,10 +881,8 @@ private struct WhiteboardPagesView: View {
                         dismiss()
                     } label: {
                         VStack(spacing: 4) {
-                            Image(nsImage: image)
-                                .resizable()
-                                .aspectRatio(16 / 10, contentMode: .fit)
-                                .frame(width: 128)
+                            thumbnail(index)
+                                .frame(width: 128, height: 80)
                                 .clipShape(RoundedRectangle(cornerRadius: 6))
                                 .overlay(RoundedRectangle(cornerRadius: 6)
                                     .strokeBorder(current ? Color.accentColor : Color.primary.opacity(0.15),
@@ -739,15 +901,25 @@ private struct WhiteboardPagesView: View {
                         Button { move(index, by: 1) } label: {
                             Label(L10n.t("Move Later", "往後移"), systemImage: "arrow.right")
                         }
-                        .disabled(index >= thumbnails.count - 1)
+                        .disabled(index >= model.document.pages.count - 1)
                     }
                     .accessibilityLabel(L10n.t("Page \(index + 1)", "第 \(index + 1) 頁"))
                 }
             }
             .padding(14)
         }
-        .frame(maxWidth: 620)
+        .frame(width: min(620, CGFloat(model.document.pages.count) * 138 + 18))
+        .fixedSize(horizontal: false, vertical: true)
         .onAppear(perform: render)
+    }
+
+    @ViewBuilder
+    private func thumbnail(_ index: Int) -> some View {
+        if thumbnails.indices.contains(index) {
+            Image(nsImage: thumbnails[index]).resizable()
+        } else {
+            Color.white
+        }
     }
 
     private func move(_ index: Int, by delta: Int) {
@@ -768,7 +940,7 @@ private struct WhiteboardPagesView: View {
     }
 }
 
-/// The whiteboard window (Control+Shift+W).
+/// The whiteboard window.
 @MainActor
 final class WhiteboardController: NSObject, NSWindowDelegate {
     private let store: WhiteboardStore
@@ -779,6 +951,8 @@ final class WhiteboardController: NSObject, NSWindowDelegate {
     /// main thread, one save at a time, so drawing never stutters.
     private let saveQueue = DispatchQueue(label: "io.github.fw1201.teachlens.whiteboard-save", qos: .utility)
     private var terminateObserver: NSObjectProtocol?
+    /// Takes a still of the screen students see. Set by AppDelegate.
+    var captureScreen: (@MainActor () async throws -> CGImage)?
 
     /// Screenshots are scaled down to this width before they are stored: twice
     /// the page width is sharp in PDF and PNG exports and keeps saves small.
@@ -799,12 +973,39 @@ final class WhiteboardController: NSObject, NSWindowDelegate {
     var pageCount: Int { model.document.pages.count }
     var saveLocation: URL { store.url }
 
+    /// The shortcut hides the whiteboard only when the class can see it.
+    /// Behind another window, or on another desktop, it comes to the front.
     @objc func toggle() {
-        if let window, window.isVisible {
+        if let window, window.isVisible, window.isOnActiveSpace, window.isKeyWindow || !Self.isCovered(window) {
             window.orderOut(nil)
             saveNow()
+            TeachingState.changed()
         } else {
             show()
+        }
+    }
+
+    /// Whether an ordinary window lies on part of this one. Panels that float
+    /// above everything (the toolbar, captions) don't count.
+    private static func isCovered(_ window: NSWindow) -> Bool {
+        let above = CGWindowListCopyWindowInfo([.optionOnScreenAboveWindow, .excludeDesktopElements],
+                                               CGWindowID(window.windowNumber)) as? [[String: Any]] ?? []
+        let frames = above.compactMap { info -> CGRect? in
+            guard info[kCGWindowLayer as String] as? Int == 0, (info[kCGWindowAlpha as String] as? Double ?? 1) > 0,
+                  let bounds = info[kCGWindowBounds as String] as? NSDictionary else { return nil }
+            return CGRect(dictionaryRepresentation: bounds)
+        }
+        // Core Graphics counts from the top of the first screen.
+        let top = NSScreen.screens.first?.frame.maxY ?? 0
+        let frame = window.frame
+        return isCovered(CGRect(x: frame.minX, y: top - frame.maxY, width: frame.width, height: frame.height), by: frames)
+    }
+
+    /// A few points at the edge don't hide anything.
+    static func isCovered(_ frame: CGRect, by others: [CGRect]) -> Bool {
+        others.contains {
+            let overlap = $0.intersection(frame)
+            return !overlap.isNull && overlap.width > 40 && overlap.height > 40
         }
     }
 
@@ -827,7 +1028,7 @@ final class WhiteboardController: NSObject, NSWindowDelegate {
             window.title = L10n.t("TeachLens Whiteboard", "TeachLens 白板")
             window.titlebarAppearsTransparent = true
             window.backgroundColor = .underPageBackgroundColor
-            window.contentView = NSHostingView(rootView: view)
+            window.contentView = FirstClickHostingView(rootView: view)
             window.isReleasedWhenClosed = false
             window.collectionBehavior = [.fullScreenPrimary]
             _ = window.setFrameAutosaveName("TeachLensWhiteboard")
@@ -837,8 +1038,10 @@ final class WhiteboardController: NSObject, NSWindowDelegate {
             }
             self.window = window
         }
-        NSApp.activate(ignoringOtherApps: true)
+        FocusReturn.keepFocus()
+        if window?.isMiniaturized == true { window?.deminiaturize(nil) }
         window?.makeKeyAndOrderFront(nil)
+        TeachingState.changed()
         showSharingTipOnce()
     }
 
@@ -858,7 +1061,11 @@ final class WhiteboardController: NSObject, NSWindowDelegate {
 
     func windowWillClose(_ notification: Notification) {
         saveNow()
+        TeachingState.changed()
     }
+
+    func windowDidMiniaturize(_ notification: Notification) { TeachingState.changed() }
+    func windowDidDeminiaturize(_ notification: Notification) { TeachingState.changed() }
 
     private func scheduleSave() {
         saveTask?.cancel()
@@ -885,29 +1092,99 @@ final class WhiteboardController: NSObject, NSWindowDelegate {
     }
 
     private func insertScreenshot() {
+        guard let captureScreen else { return NSSound.beep() }
+        // The whiteboard itself must not be in the picture.
         let window = self.window
         window?.orderOut(nil)
         Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 350_000_000)
-            let displayID = CGMainDisplayID()
-            let image = CGDisplayCreateImage(displayID)
+            // Let the windows behind redraw what the whiteboard covered.
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            let image = try? await captureScreen()
             window?.makeKeyAndOrderFront(nil)
             guard let self else { return }
-            guard let image,
-                  let png = Self.storablePNG(image) else {
-                let alert = NSAlert()
-                alert.messageText = L10n.t("Couldn’t capture the screen", "無法擷取螢幕")
-                alert.informativeText = L10n.t("Allow Screen Recording for TeachLens in System Settings, then reopen TeachLens.",
-                                               "請在系統設定開啟 TeachLens 的「螢幕錄製」權限，再重新打開 TeachLens。")
-                alert.runModal()
+            if let image, let png = Self.storablePNG(image) {
+                self.add { $0.addPicture(png: png) }
                 return
             }
-            self.model.checkpoint()
-            self.model.document.addPage(after: .white)
-            self.model.document.currentPage.imagePNG = png
-            self.scheduleSave()
+            GlassToast.shared.show(
+                symbol: "exclamationmark.triangle.fill",
+                title: L10n.t("Couldn’t capture the screen", "無法擷取螢幕"),
+                message: L10n.t("Allow Screen Recording for TeachLens, then reopen it.",
+                                "請允許 TeachLens 的「螢幕錄製」權限，再重新打開。"),
+                tint: .orange,
+                action: GlassToast.Action(title: L10n.t("Open Settings", "打開設定")) {
+                    if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
+                        NSWorkspace.shared.open(url)
+                    }
+                },
+                duration: 8)
         }
     }
+
+    // MARK: Adding pictures and text
+
+    /// Changes the document as one undo step and saves it.
+    private func add(_ change: (inout WhiteboardDocument) -> Void) {
+        model.checkpoint()
+        change(&model.document)
+        scheduleSave()
+    }
+
+    /// Puts a picture on the page, or on a new one when the page is in use.
+    func addPicture(_ image: CGImage) {
+        guard let png = Self.storablePNG(image) else { return NSSound.beep() }
+        add { $0.addPicture(png: png) }
+        if !isVisible { show() }
+    }
+
+    func addText(_ text: String) {
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return NSSound.beep() }
+        let color = model.color, width = model.width
+        var complete = true
+        add { complete = $0.addText(text, color: color, width: width) }
+        if !isVisible { show() }
+        if !complete {
+            GlassToast.shared.show(
+                symbol: "text.badge.xmark", title: L10n.t("The text was too long", "文字太長"),
+                message: L10n.t("Only the first \(WhiteboardDocument.maxTextLines) lines are on the whiteboard.",
+                                "白板只放入前 \(WhiteboardDocument.maxTextLines) 行。"),
+                tint: .orange, duration: 4)
+        }
+    }
+
+    /// ⌘V in the whiteboard window. The window's delegate is asked when no
+    /// text is being typed.
+    @objc func paste(_ sender: Any?) {
+        if let image = Self.picture(on: .general) {
+            addPicture(image)
+        } else if let text = NSPasteboard.general.string(forType: .string) {
+            addText(text)
+        } else {
+            NSSound.beep()
+        }
+    }
+
+    /// A copied picture, or a copied picture file. Any other copied file only
+    /// carries its icon, which nobody wants on the board.
+    static func picture(on pasteboard: NSPasteboard) -> CGImage? {
+        let files = pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+        let image: NSImage?
+        if let file = files.first {
+            guard let type = UTType(filenameExtension: file.pathExtension), type.conforms(to: .image) else { return nil }
+            image = NSImage(contentsOf: file)
+        } else {
+            image = NSImage(pasteboard: pasteboard)
+        }
+        guard let image else { return nil }
+        // The sharpest version, not the one that fits the image's size in points.
+        let bitmaps = image.representations.compactMap { $0 as? NSBitmapImageRep }
+        return bitmaps.max { $0.pixelsWide < $1.pixelsWide }?.cgImage
+            ?? image.cgImage(forProposedRect: nil, context: nil, hints: nil)
+    }
+
+    // MARK: Class record
+
+    var document: WhiteboardDocument { model.document }
 
     /// PNG data for a screenshot, scaled down to `maxScreenshotWidth`.
     static func storablePNG(_ image: CGImage) -> Data? {
@@ -926,10 +1203,17 @@ final class WhiteboardController: NSObject, NSWindowDelegate {
         return NSBitmapImageRep(cgImage: output).representation(using: .png, properties: [:])
     }
 
+    /// The save dialog leaves no window with the keyboard, so shortcuts such as
+    /// full screen would do nothing until the next click.
+    private func takeKeyboardBack() {
+        if window?.isVisible == true { window?.makeKeyAndOrderFront(nil) }
+    }
+
     func exportPDF() {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.pdf]
         panel.nameFieldStringValue = L10n.t("TeachLens Whiteboard.pdf", "TeachLens 白板.pdf")
+        defer { takeKeyboardBack() }
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
             try WhiteboardRenderer.pdfData(model.document).write(to: url)
@@ -944,6 +1228,7 @@ final class WhiteboardController: NSObject, NSWindowDelegate {
         panel.allowedContentTypes = [.png]
         panel.nameFieldStringValue = L10n.t("TeachLens Whiteboard Page \(model.document.currentIndex + 1).png",
                                             "TeachLens 白板 第\(model.document.currentIndex + 1)頁.png")
+        defer { takeKeyboardBack() }
         guard panel.runModal() == .OK, let url = panel.url,
               let data = WhiteboardRenderer.pngData(model.document.currentPage, scale: 2) else { return }
         do {

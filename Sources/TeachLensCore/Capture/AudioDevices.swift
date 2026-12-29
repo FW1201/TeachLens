@@ -33,6 +33,15 @@ enum AudioDevices {
         return AVCaptureDevice.default(for: .audio)
     }
 
+    /// The microphone to go on with after `lost` was unplugged: the chosen one,
+    /// macOS's default, or any other.
+    static func replacement(for lost: String?, preferred: String) -> AVCaptureDevice? {
+        let connected = AVCaptureDevice.DiscoverySession(deviceTypes: deviceTypes, mediaType: .audio, position: .unspecified)
+            .devices.filter { $0.isConnected && $0.uniqueID != lost }
+        let ids = [preferred, AVCaptureDevice.default(for: .audio)?.uniqueID ?? ""]
+        return ids.lazy.compactMap { id in connected.first { $0.uniqueID == id } }.first ?? connected.first
+    }
+
     static func supportsWindNoiseRemoval(deviceID: String) -> Bool {
         guard #available(macOS 15.0, *),
               let device = microphone(forID: deviceID),
