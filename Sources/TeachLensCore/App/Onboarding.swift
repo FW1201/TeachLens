@@ -12,6 +12,8 @@ final class OnboardingController: NSObject, NSWindowDelegate {
 
     private let teaching: TeachingControllers
     private var window: NSWindow?
+    /// The very first time: closing the guide early still sets TeachLens up.
+    private var isFirstLaunch = false
     var onFinish: (() -> Void)?
 
     init(teaching: TeachingControllers) {
@@ -19,7 +21,8 @@ final class OnboardingController: NSObject, NSWindowDelegate {
         super.init()
     }
 
-    func show() {
+    func show(firstLaunch: Bool = false) {
+        isFirstLaunch = firstLaunch
         if window == nil {
             let view = OnboardingView(teaching: teaching, testCenter: teaching.testCenter,
                                       keystrokes: teaching.keystrokes.observableModel) { [weak self] in
@@ -42,12 +45,22 @@ final class OnboardingController: NSObject, NSWindowDelegate {
     }
 
     private func finish() {
+        isFirstLaunch = false
         window?.close()
         onFinish?()
     }
 
+    /// Closed with the red button. Without the toolbar a new teacher would be
+    /// left with nothing on screen, and the guide doesn't come back by itself.
     func windowWillClose(_ notification: Notification) {
         window = nil
+        guard isFirstLaunch else { return }
+        isFirstLaunch = false
+        onFinish?()
+        GlassToast.shared.show(
+            symbol: "sparkles", title: L10n.t("The toolbar is at the bottom right", "工具列在畫面右下角"),
+            message: L10n.t("To see the guide again: menu bar icon ▸ Check & Test.", "想再看一次引導：選單列圖示 ▸「總覽與測試」。"),
+            duration: 7)
     }
 }
 
@@ -83,6 +96,10 @@ private struct OnboardingView: View {
         }
         .frame(width: 560, height: 470)
         .onAppear { platform = teaching.keystrokes.settings.primaryPlatform }
+        // Back from System Settings.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            testCenter.refreshPermissions()
+        }
         .onChange(of: keystrokes.groups) { _, groups in
             if step == 2, !groups.isEmpty { withAnimation { sawPill = true } }
         }
@@ -196,7 +213,7 @@ private struct OnboardingView: View {
             Text(L10n.t("Allow what TeachLens needs", "開啟 TeachLens 需要的權限"))
                 .font(.headline)
             VStack(spacing: 0) {
-                ForEach(testCenter.permissions.filter { $0.id != "camera" }) { check in
+                ForEach(testCenter.permissions.filter { !TestCenter.optionalPermissions.contains($0.id) }) { check in
                     HStack(spacing: 10) {
                         Image(systemName: check.state == .granted ? "checkmark.circle.fill" : "circle.dashed")
                             .foregroundStyle(check.state == .granted ? Color.green : Color.secondary)
@@ -223,10 +240,7 @@ private struct OnboardingView: View {
                             "螢幕錄製與輸入監控開啟後，需重新打開 TeachLens 才會生效。"))
                     .font(.caption).foregroundStyle(.secondary)
                 Spacer()
-                Button { testCenter.refreshPermissions() } label: {
-                    Label(L10n.t("Refresh", "重新檢查"), systemImage: "arrow.clockwise")
-                }
-                .controlSize(.small)
+                RelaunchButton().controlSize(.small)
             }
         }
     }

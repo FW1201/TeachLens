@@ -1,6 +1,6 @@
 import AppKit
 
-enum AnnotationTool: Equatable {
+enum AnnotationTool: String, Equatable {
     case pen
     case line
     case rectangle
@@ -67,4 +67,26 @@ struct Annotation: Equatable {
     var fontSize: CGFloat = 36
     var fontName: String = ""
     var rightAligned: Bool = false
+}
+
+/// The tool and colour the teacher drew with last, so the next drawing starts
+/// with the same pen. The width is kept in the settings (`rootPenWidth`).
+struct PenMemory: Equatable {
+    static let toolKey = "penTool"
+    static let colorKey = "penColor"
+
+    var tool: AnnotationTool = .pen
+    var color: AnnotationColor = AnnotationStyle.default.color
+
+    static func load(_ defaults: UserDefaults = .standard) -> PenMemory {
+        var memory = PenMemory()
+        if let tool = defaults.string(forKey: toolKey).flatMap(AnnotationTool.init(rawValue:)), tool != .text { memory.tool = tool }
+        if let color = defaults.string(forKey: colorKey).flatMap(AnnotationColor.init(rawValue:)) { memory.color = color }
+        return memory
+    }
+
+    func save(_ defaults: UserDefaults = .standard) {
+        defaults.set(tool.rawValue, forKey: Self.toolKey)
+        defaults.set(color.rawValue, forKey: Self.colorKey)
+    }
 }

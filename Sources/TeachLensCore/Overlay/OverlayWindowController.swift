@@ -96,7 +96,8 @@ final class OverlayWindowController {
         }
         palette.show(on: window.frame,
                      tool: canvasView.interactionMode == .typing ? .text : annotationController.currentTool,
-                     color: annotationController.currentStyle.color, stroking: canvasView.isStroking)
+                     color: annotationController.currentStyle.color, width: annotationController.currentStyle.rootWidth,
+                     stroking: canvasView.isStroking)
     }
 
     private func run(_ action: PenPalette.Action) {
@@ -108,6 +109,7 @@ final class OverlayWindowController {
             canvasView.startDrawing()
             commandSink(.setTool(tool))
         case .color(let color): commandSink(.setColor(color))
+        case .width(let width): commandSink(.setPenWidth(width))
         case .undo: commandSink(.undo)
         case .clear: commandSink(.clear)
         case .leave: canvasView.stepBack()

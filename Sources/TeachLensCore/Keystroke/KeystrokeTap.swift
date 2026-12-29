@@ -43,6 +43,37 @@ enum InputMonitoringPermission {
     }
 }
 
+/// The permission to type for the teacher, which Auto Typing needs.
+enum AccessibilityPermission {
+    static var isGranted: Bool { CGPreflightPostEventAccess() }
+
+    @discardableResult
+    static func request() -> Bool { CGRequestPostEventAccess() }
+
+    static func openSettings() {
+        guard let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") else { return }
+        NSWorkspace.shared.open(url)
+    }
+
+    /// macOS 27 gave this permission a new name.
+    static let isRenamed = ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27
+
+    static func title(renamed: Bool = isRenamed) -> String {
+        renamed ? L10n.t("System & App Protection Override", "覆蓋系統與App防護") : L10n.t("Accessibility", "輔助使用")
+    }
+
+    /// macOS 27 lists only the apps that already have the permission, so
+    /// TeachLens has to be added there. A running app does not notice the new
+    /// permission, so it has to be reopened.
+    static func message(renamed: Bool = isRenamed) -> String {
+        renamed
+            ? L10n.t("In System Settings, add TeachLens to “System & App Protection Override” (formerly Accessibility), then reopen TeachLens.",
+                     "請在系統設定的「覆蓋系統與App防護」（原「輔助使用」）按「＋」加入 TeachLens，再重新打開 TeachLens。")
+            : L10n.t("Turn on TeachLens under Accessibility in System Settings, then reopen it.",
+                     "請在系統設定的「輔助使用」開啟 TeachLens，再重新打開 TeachLens。")
+    }
+}
+
 /// Listen-only CGEventTap on the main run loop. It never modifies or
 /// swallows events.
 @MainActor

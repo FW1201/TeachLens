@@ -113,7 +113,9 @@ final class BreakTimerController {
     func begin(settings: AppSettings, onFinished: @escaping () -> Void) async throws {
         close(notify: false)
 
-        guard let display = displayManager.activeDisplay() else {
+        // Students read this, so it belongs on the screen they are shown.
+        let shared = PresentationDisplay.fixedScreen.flatMap(PresentationDisplay.displayID)
+        guard let display = displayManager.displays().first(where: { $0.id == shared }) ?? displayManager.activeDisplay() else {
             throw BreakTimerError.noDisplay
         }
 

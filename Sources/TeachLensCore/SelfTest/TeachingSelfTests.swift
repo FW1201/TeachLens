@@ -10,6 +10,10 @@ enum TeachingSelfTests {
         try testSpotlightDimmingCoversScreen()
         try testCourseModeBuiltIns()
         try testCourseModeImportExport()
+        try testCourseModeMerge()
+        try testCountdownPlacement()
+        try testWhiteboardCovered()
+        try testPenMemory()
         try testWindowsEquivalents()
         try testCaptionFormats()
         try testCaptionSentenceTracker()
@@ -436,6 +440,52 @@ enum TeachingSelfTests {
         try expect(store.customModes() == [custom], "Only custom modes should be stored")
         store.currentModeID = "focus"
         try expect(store.currentModeID == "focus", "Current mode should persist")
+    }
+
+    /// Importing the same file twice, or one written by an earlier version
+    /// (built-in modes included), must not fill the list with copies.
+    private static func testCourseModeMerge() throws {
+        let lab = CourseMode(id: "custom-1", name: "Lab", keystrokes: true, keystrokeFilter: .none, spotlight: true)
+        let old = try CourseModeStore.decode(CourseModeStore.encode(CourseMode.builtIns + [lab]))
+        let first = CourseModeStore.merge(old, into: [])
+        try expect(first.added == 1 && first.modes.map(\.name) == ["Lab"], "Only the teacher's own mode should arrive, got \(first.modes.map(\.name))")
+        let second = CourseModeStore.merge(old, into: first.modes)
+        try expect(second.added == 0 && second.modes == first.modes, "A second import should add nothing")
+        var changed = lab
+        changed.spotlight = false
+        let third = CourseModeStore.merge([changed], into: first.modes)
+        try expect(third.added == 1 && Set(third.modes.map(\.id)).count == 2, "A changed mode should arrive under its own id")
+    }
+
+    private static func testCountdownPlacement() throws {
+        let screen = CGRect(x: 100, y: 50, width: 1000, height: 700)
+        let size = CGSize(width: 268, height: 84)
+        let corner = CountdownPlacement.frame(size: size, offset: CGSize(width: 16, height: 16), in: screen)
+        try expect(corner.maxX == 1084 && corner.maxY == 734, "The countdown should start in the top-right corner, got \(corner)")
+        let moved = CGRect(x: 300, y: 200, width: size.width, height: size.height)
+        let offset = CountdownPlacement.offset(of: moved, in: screen)
+        try expect(CountdownPlacement.frame(size: size, offset: offset, in: screen) == moved, "A dragged countdown should stay where it was put")
+        let small = CGRect(x: 0, y: 0, width: 400, height: 300)
+        try expect(small.contains(CountdownPlacement.frame(size: size, offset: offset, in: small)), "It must stay on a smaller screen")
+        try expect(CountdownPlacement.offset(of: screen.offsetBy(dx: 50, dy: 50), in: screen) == .zero, "Dragged past the edge counts as the edge")
+    }
+
+    private static func testWhiteboardCovered() throws {
+        let board = CGRect(x: 0, y: 0, width: 800, height: 600)
+        try expect(!WhiteboardController.isCovered(board, by: []), "Nothing above means it can be seen")
+        try expect(!WhiteboardController.isCovered(board, by: [CGRect(x: 790, y: 0, width: 500, height: 600)]), "A window at the edge covers nothing")
+        try expect(WhiteboardController.isCovered(board, by: [CGRect(x: 400, y: 100, width: 500, height: 600)]), "A window on half of it covers it")
+    }
+
+    private static func testPenMemory() throws {
+        let suite = "TeachLensSelfTest.Pen.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suite) else { throw SelfTestError.failure("defaults") }
+        defer { defaults.removePersistentDomain(forName: suite) }
+        try expect(PenMemory.load(defaults) == PenMemory(tool: .pen, color: .red), "The first pen is red")
+        PenMemory(tool: .arrow, color: .pink).save(defaults)
+        try expect(PenMemory.load(defaults) == PenMemory(tool: .arrow, color: .pink), "The last pen should come back")
+        try expect(Set(PenPalette.colors) == Set(AnnotationColor.allCases), "The palette should offer every colour")
+        try expect(PenPalette.widths.count == WhiteboardModel.widths.count, "Every width needs a name")
     }
 
     static func expect(_ condition: Bool, _ message: String) throws {

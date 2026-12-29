@@ -17,13 +17,11 @@ struct SpotlightSettingsPane: View {
                 Picker(L10n.t("Shape", "形狀"), selection: $draft.shape) {
                     ForEach(SpotlightShape.allCases, id: \.self) { Text($0.title).tag($0) }
                 }
-                LabeledContent(L10n.t("Size", "大小")) {
+                slider(L10n.t("Size", "大小"), "\(Int(draft.radius)) pt") {
                     Slider(value: $draft.radius, in: SpotlightSettings.radiusRange, step: 10)
-                        .frame(width: 200)
                 }
-                LabeledContent(L10n.t("Dimming", "暗度")) {
+                slider(L10n.t("Dimming", "暗度"), "\(Int((draft.dimming * 100).rounded()))%") {
                     Slider(value: $draft.dimming, in: SpotlightSettings.dimmingRange, step: 0.05)
-                        .frame(width: 200)
                 }
                 LabeledContent(L10n.t("Shortcut", "快捷鍵")) {
                     ShortcutButton(recorder: recorder, keyCode: $draft.toggleKeyCode, modifiers: $draft.toggleModifiers)
@@ -34,7 +32,7 @@ struct SpotlightSettingsPane: View {
                     app: loadAppSettings(),
                     ignoring: "Spotlight"
                 ) {
-                    Label(L10n.t("Also used by \(conflict). Pick another shortcut.", "已被「\(conflict)」使用，請換一組。"), systemImage: "exclamationmark.triangle.fill")
+                    Label(L10n.t("Also used by \(ShortcutCard.title(for: conflict)). Pick another shortcut.", "已被「\(ShortcutCard.title(for: conflict))」使用，請換一組。"), systemImage: "exclamationmark.triangle.fill")
                         .foregroundStyle(.orange)
                 }
             }
@@ -43,9 +41,8 @@ struct SpotlightSettingsPane: View {
                 Picker(L10n.t("Ring color", "光圈顏色"), selection: $draft.highlightColor) {
                     ForEach(HighlightColor.allCases, id: \.self) { Text($0.title).tag($0) }
                 }
-                LabeledContent(L10n.t("Ring size", "光圈大小")) {
+                slider(L10n.t("Ring size", "光圈大小"), "\(Int(draft.highlightDiameter)) pt") {
                     Slider(value: $draft.highlightDiameter, in: 30...120, step: 2)
-                        .frame(width: 200)
                 }
                 Toggle(L10n.t("Shake the mouse to find the cursor", "搖動滑鼠找游標"), isOn: $draft.shakeToFind)
             }
@@ -53,20 +50,35 @@ struct SpotlightSettingsPane: View {
         .formStyle(.grouped)
         .scrollContentBackground(.hidden)
         .onAppear {
-            if !didLoad {
-                draft = controller.settings
-                spotlightOn = controller.spotlightOn
-                didLoad = true
-            }
+            follow()
+            didLoad = true
         }
         .onDisappear { recorder.stop() }
+        .onReceive(NotificationCenter.default.publisher(for: TeachingState.didChange)) { _ in follow() }
         .onChange(of: draft) { _, newValue in
-            guard didLoad else { return }
+            guard didLoad, newValue != controller.settings else { return }
             controller.update { $0 = newValue }
+            follow()
         }
         .onChange(of: spotlightOn) { _, newValue in
-            guard didLoad else { return }
-            controller.setSpotlight(newValue)
+            guard didLoad, newValue != controller.isShowing else { return }
+            controller.toggleSpotlight()
+        }
+    }
+
+    /// The menu, a shortcut or a course mode change the spotlight too; an old
+    /// copy here must never overwrite that.
+    private func follow() {
+        if draft != controller.settings { draft = controller.settings }
+        if spotlightOn != controller.isShowing { spotlightOn = controller.isShowing }
+    }
+
+    private func slider(_ title: String, _ value: String, @ViewBuilder _ slider: () -> some View) -> some View {
+        LabeledContent(title) {
+            HStack {
+                slider().frame(width: 180)
+                Text(value).monospacedDigit().foregroundStyle(.secondary).frame(minWidth: 52, alignment: .trailing)
+            }
         }
     }
 }

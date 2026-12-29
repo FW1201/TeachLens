@@ -13,7 +13,7 @@ final class DemoTypeController {
         var errorDescription: String? {
             switch self {
             case .noFileSpecified:
-                return L10n.t("Choose a text file for Auto Typing first (Settings ▸ DemoType).", "請先到「設定 ▸ DemoType」選擇要自動輸入的文字檔。")
+                return L10n.t("Choose a text file for Auto Typing first (Settings ▸ Auto Typing).", "請先到「設定 ▸ 自動打字」選擇要自動輸入的文字檔。")
             case .fileTooLarge:
                 return L10n.t("The Auto Typing file is empty or larger than 1 MB.", "自動打字的檔案是空的，或超過 1 MB。")
             case .unrecognizedContent:
@@ -58,6 +58,8 @@ final class DemoTypeController {
     private var sourceKey = ""
     private var sourceModifiedDate: Date?
     private var segmentStarts: [String.Index] = []
+    /// Where each snippet after the first one starts.
+    private var segmentBreaks: [String.Index] = []
     private var index: String.Index?
     private var task: Task<Void, Never>?
     private var keys: DemoTypeKeys?
@@ -79,13 +81,14 @@ final class DemoTypeController {
             try loadTextIfNeeded(settings: settings)
             guard let keys = startListening(userDriven: settings.demoTypeUserDriven) else { return }
             self.keys = keys
+            let savedIndex = index ?? text.startIndex
+            let start = savedIndex >= text.endIndex ? text.startIndex : savedIndex
+            let hint = settings.demoTypeUserDriven
+                ? L10n.t("Press any keys; the script appears.", "隨意按鍵，就會打出腳本的下一個字。") : nil
             GlassToast.shared.show(
                 symbol: "keyboard",
                 title: L10n.t("Auto Typing — Esc stops", "自動打字中，按 Esc 停止"),
-                message: settings.demoTypeUserDriven
-                    ? L10n.t("Press any keys; the script appears.", "隨意按鍵，就會打出腳本的下一個字。") : nil)
-            let savedIndex = index ?? text.startIndex
-            let start = savedIndex >= text.endIndex ? text.startIndex : savedIndex
+                message: [segmentText(at: start), hint].compactMap { $0 }.joined(separator: L10n.t(". ", "。")))
             task = Task { [weak self] in
                 await self?.run(from: start, settings: settings)
             }
@@ -99,14 +102,52 @@ final class DemoTypeController {
             cancelActiveTask()
             return
         }
-        guard let current = index else {
+        if let current = index {
+            if !segmentStarts.isEmpty, current <= segmentStarts.last! {
+                segmentStarts.removeLast()
+            }
+            index = segmentStarts.last ?? text.startIndex
+        } else {
             index = text.startIndex
-            return
         }
-        if !segmentStarts.isEmpty, current <= segmentStarts.last! {
-            segmentStarts.removeLast()
+        if let index, let segment = segmentText(at: index) {
+            GlassToast.shared.show(symbol: "backward.end", title: L10n.t("Auto Typing: back to", "自動打字：回到"), message: segment)
         }
-        index = segmentStarts.last ?? text.startIndex
+    }
+
+    // MARK: Snippets
+
+    /// "第 2 段，共 5 段", or nil for a script without [end].
+    private func segmentText(at index: String.Index) -> String? {
+        let count = segmentBreaks.count + 1
+        guard count > 1 else { return nil }
+        let number = segmentBreaks.filter { $0 <= index }.count + 1
+        return L10n.t("Snippet \(number) of \(count)", "第 \(number) 段，共 \(count) 段")
+    }
+
+    /// The starts of the snippets after the first. Nothing but blanks after the
+    /// last [end] is not a snippet.
+    private func findSegmentBreaks() -> [String.Index] {
+        var breaks: [String.Index] = []
+        var cursor = text.startIndex
+        while let bracket = text[cursor...].firstIndex(of: "[") {
+            guard let token = controlToken(startingAt: bracket) else {
+                cursor = text.index(after: bracket)
+                continue
+            }
+            if token.value == .end { breaks.append(token.nextIndex) }
+            cursor = token.nextIndex
+        }
+        if let last = breaks.last, text[last...].allSatisfy(\.isWhitespace) { breaks.removeLast() }
+        return breaks
+    }
+
+    /// What the notice says for each snippet of a script.
+    static func segmentTextsForTesting(_ input: String) -> [String?] {
+        let controller = DemoTypeController(settingsStore: UserDefaultsSettingsStore(defaults: UserDefaults(suiteName: "TeachLens.DemoTypeController.Test") ?? .standard))
+        controller.text = clean(input)
+        controller.segmentBreaks = controller.findSegmentBreaks()
+        return ([controller.text.startIndex] + controller.segmentBreaks).map(controller.segmentText)
     }
 
     private func run(from start: String.Index, settings: AppSettings) async {
@@ -238,6 +279,7 @@ final class DemoTypeController {
         text = cleaned
         index = text.startIndex
         segmentStarts = []
+        segmentBreaks = findSegmentBreaks()
     }
 
     static func decodeForTesting(_ data: Data) -> String? {
@@ -452,30 +494,15 @@ final class DemoTypeController {
     /// Typing for the teacher needs the Accessibility permission.
     private func startListening(userDriven: Bool) -> DemoTypeKeys? {
         let keys = DemoTypeKeys(everyKey: userDriven) { [weak self] in self?.cancelActiveTask() }
-        if CGPreflightPostEventAccess(), keys.start() { return keys }
-        CGRequestPostEventAccess()
+        if AccessibilityPermission.isGranted, keys.start() { return keys }
+        AccessibilityPermission.request()
         GlassToast.shared.show(
             symbol: "accessibility", title: L10n.t("Auto Typing needs a permission", "自動打字需要你的允許"),
-            message: Self.permissionMessage(),
+            message: AccessibilityPermission.message(),
             tint: .orange,
-            action: GlassToast.Action(title: L10n.t("Open Settings", "打開設定")) {
-                if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
-                    NSWorkspace.shared.open(url)
-                }
-            },
+            action: GlassToast.Action(title: L10n.t("Open Settings", "打開設定")) { AccessibilityPermission.openSettings() },
             duration: 8)
         return nil
-    }
-
-    /// macOS 27 gave the Accessibility permission a new name, and lists only
-    /// the apps that already have it, so TeachLens has to be added there. A
-    /// running app does not notice the new permission, so it has to be reopened.
-    static func permissionMessage(renamed: Bool = ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27) -> String {
-        renamed
-            ? L10n.t("In System Settings, add TeachLens to “System & App Protection Override” (formerly Accessibility), then reopen TeachLens.",
-                     "請在系統設定的「覆蓋系統與App防護」（原「輔助使用」）按「＋」加入 TeachLens，再重新打開 TeachLens。")
-            : L10n.t("Turn on TeachLens under Accessibility in System Settings, then reopen it.",
-                     "請在系統設定的「輔助使用」開啟 TeachLens，再重新打開 TeachLens。")
     }
 
     private func type(_ string: String) {

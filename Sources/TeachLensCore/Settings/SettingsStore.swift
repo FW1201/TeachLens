@@ -186,7 +186,7 @@ struct AppSettings: Equatable {
         breakTimerPosition: 4,
         breakOpacity: 100,
         breakShowExpiredTime: true,
-        breakPlaySound: false,
+        breakPlaySound: true,
         breakSoundFile: "",
         breakBackgroundMode: 0,
         breakBackgroundStretch: false,

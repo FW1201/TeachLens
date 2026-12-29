@@ -148,7 +148,7 @@ final class DemoMirrorController {
         guard let target = displays.first(where: { $0.id != source.id }) else {
             GlassToast.shared.show(symbol: "rectangle.on.rectangle.slash",
                                    title: L10n.t("Connect a second display first", "請先接上第二個螢幕"),
-                                   message: L10n.t("DemoMirror shows this screen on another one.", "鏡像會把這個螢幕顯示到另一個螢幕。"),
+                                   message: L10n.t("Mirroring shows this screen on another one.", "鏡像會把這個螢幕顯示到另一個螢幕。"),
                                    tint: .orange, duration: 4)
             return
         }

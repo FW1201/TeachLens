@@ -303,7 +303,7 @@ final class GraphicalTools: ObservableObject {
     /// Tooltip text: the name plus its shortcut, so teachers learn them.
     func help(for tool: ToolbarTool, state: String? = nil) -> String {
         var text = tool.title
-        if let state { text += "（\(state)）" }
+        if let state { text += L10n.t(" (\(state))", "（\(state)）") }
         if let shortcut = shortcut(for: tool) { text += "  \(shortcut)" }
         return text
     }
@@ -365,7 +365,7 @@ final class GraphicalTools: ObservableObject {
         window.level = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue - 1)
         window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         TeacherWindows.register(window)
-        window.setAccessibilityLabel(L10n.t("TeachLens Tools", "TeachLens 教學工具"))
+        window.setAccessibilityLabel(L10n.t("TeachLens Floating Toolbar", "TeachLens 圖形工具列"))
         window.contentView = FirstClickHostingView(rootView: GraphicalToolsView(tools: self))
         window.onDismiss = { [weak self] in self?.collapse() }
         panel = window
@@ -493,8 +493,9 @@ final class GraphicalTools: ObservableObject {
 
     // MARK: Commands and live state
 
-    fileprivate func run(_ command: AppCommand) {
-        collapse()
+    /// On/off tools leave the column open, so two can be switched in one go.
+    fileprivate func run(_ command: AppCommand, keepsOpen: Bool = false) {
+        if !keepsOpen { collapse() }
         teaching.run(command)
         scheduleRefresh()
     }
@@ -755,9 +756,9 @@ private struct GraphicalToolsView: View {
                 item(L10n.t("Copy Panorama", "複製長截圖"), "rectangle.split.1x2", .startPanorama(save: false))
                 item(L10n.t("Save Panorama", "儲存長截圖"), "square.and.arrow.down", .startPanorama(save: true))
                 #if !TEACHLENS_APP_STORE
-                item(L10n.t("Auto Typing (DemoType)", "自動打字（DemoType）"), "keyboard", .startDemoType)
+                item(L10n.t("Auto Typing", "自動打字"), "keyboard", .startDemoType)
                 #endif
-                item(L10n.t("Mirror Window (DemoMirror)", "鏡像視窗（DemoMirror）"), "rectangle.on.rectangle",
+                item(L10n.t("Mirror Window", "鏡像視窗"), "rectangle.on.rectangle",
                      .toggleDemoMirror(scope: .screen))
             }
             Menu {
@@ -796,7 +797,7 @@ private struct GraphicalToolsView: View {
     private func toggleButton(_ tool: ToolbarTool, _ command: AppCommand) -> some View {
         let on = tools.activeTools.contains(tool)
         let state = on ? L10n.t("On", "開啟") : L10n.t("Off", "關閉")
-        return Button { tools.run(command) } label: { Image(systemName: tool.symbol) }
+        return Button { tools.run(command, keepsOpen: true) } label: { Image(systemName: tool.symbol) }
             .buttonStyle(ChromeIconButtonStyle(isOn: on))
             .help(tools.help(for: tool, state: state))
             .accessibilityLabel(tool.title)
@@ -828,12 +829,20 @@ private struct GraphicalToolsView: View {
 
     // MARK: Launcher
 
-    /// Up to four status dots under the launcher glyph, one per tool that is on.
+    static let maxDots = 4
+
+    /// A status dot per tool that is on; with more than four, how many there are.
     private var statusDots: some View {
-        let on = ToolbarTool.allCases.filter { tools.activeTools.contains($0) }.prefix(4)
+        let on = ToolbarTool.allCases.filter { tools.activeTools.contains($0) }
         return HStack(spacing: 3) {
-            ForEach(Array(on)) { tool in
-                Circle().fill(tool.dotColor).frame(width: 4, height: 4)
+            if on.count > Self.maxDots {
+                Text("\(on.count)")
+                    .font(.system(size: 8 * tools.size.scale, weight: .bold, design: .rounded))
+                    .foregroundStyle(Color.accentColor)
+            } else {
+                ForEach(on) { tool in
+                    Circle().fill(tool.dotColor).frame(width: 4, height: 4)
+                }
             }
         }
         .animation(.easeOut(duration: 0.2), value: tools.activeTools)
@@ -841,8 +850,8 @@ private struct GraphicalToolsView: View {
 
     @ViewBuilder private var launcher: some View {
         let title = tools.expanded
-            ? L10n.t("Collapse Tools", "收合教學工具")
-            : L10n.t("Expand Tools", "展開教學工具")
+            ? L10n.t("Close Toolbar", "收合工具列")
+            : L10n.t("Open Toolbar", "展開工具列")
         let symbol = tools.expanded ? "chevron.down" : (tools.recording ? "record.circle.fill" : "square.grid.2x2")
         let onNames = ToolbarTool.allCases.filter { tools.activeTools.contains($0) }.map(\.title)
         let control = Button { tools.toggleExpanded() } label: {

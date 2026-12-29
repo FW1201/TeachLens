@@ -30,6 +30,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     /// "Hide overlays" is on.
     private var overlaysHidden = false
     private let shortcutCard = ShortcutCard()
+    /// The entries of the Tools submenu with the name of their shortcut.
+    private var toolShortcuts: [(item: NSMenuItem, name: String)] = []
 
     /// Rebuilds the status menu and Settings in the newly chosen language.
     private func applyLanguageChange() {
@@ -254,7 +256,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         // Upgrading users are detected as returning by hasCompletedFirstLaunch,
         // so they don't get an unexpected pop-up.
         if !settingsStore.hasCompletedFirstLaunch {
-            onboarding?.show()
+            onboarding?.show(firstLaunch: true)
         }
         settingsStore.markFirstLaunchCompleted()
 
@@ -297,6 +299,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
     public func applicationWillTerminate(_ notification: Notification) {
         SingleInstance.release()
+        Relaunch.openAgainIfRequested()
     }
 
     /// While recording, the menu-bar icon turns into a red record (or orange
@@ -436,8 +439,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
         // Every tool, with its options, in one submenu.
         let tools = NSMenu(title: L10n.t("Tools", "工具"))
-        let skipped: Set<Selector> = [#selector(AppController.showSettings), #selector(AppController.checkPermissions),
-                                      #selector(AppController.quit)]
+        let skipped: Set<Selector> = [#selector(AppController.showSettings), #selector(AppController.quit)]
+        toolShortcuts = []
         for entry in Self.statusMenuEntries() {
             if let action = entry.action, skipped.contains(action) { continue }
             if entry.isSeparator {
@@ -448,6 +451,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             menuItem.image = Self.menuSymbol(entry.symbol)
             menuItem.target = controller
             tools.addItem(menuItem)
+            if let shortcut = entry.shortcut { toolShortcuts.append((menuItem, shortcut)) }
         }
         if tools.items.last?.isSeparatorItem == true { tools.removeItem(at: tools.items.count - 1) }
 
@@ -488,6 +492,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         let toolsItem = NSMenuItem(title: L10n.t("Tools", "工具"), action: nil, keyEquivalent: "")
         toolsItem.image = Self.menuSymbol("wrench.and.screwdriver")
         toolsItem.submenu = tools
+        tools.delegate = self
         menu.addItem(toolsItem)
         let clipboardItem = NSMenuItem(title: L10n.t("Clipboard", "剪貼簿"), action: nil, keyEquivalent: "")
         clipboardItem.image = Self.menuSymbol("doc.on.clipboard")
@@ -506,7 +511,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         settingsItem.image = Self.menuSymbol("gearshape")
         menu.addItem(settingsItem)
         menu.addItem(.separator())
-        let quitItem = NSMenuItem(title: L10n.t("Quit", "結束 TeachLens"), action: #selector(AppController.quit),
+        let quitItem = NSMenuItem(title: L10n.t("Quit TeachLens", "結束 TeachLens"), action: #selector(AppController.quit),
                                   keyEquivalent: "q")
         quitItem.target = controller
         quitItem.image = Self.menuSymbol("power")
@@ -615,43 +620,45 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         let keyEquivalent: String
         /// The SF Symbol shown beside the title; the same one Graphical Mode uses.
         let symbol: String?
+        /// The name of its shortcut in `HotkeyConflicts`.
+        let shortcut: String?
 
         var isSeparator: Bool { action == nil }
 
         static let separator = StatusMenuEntry(title: "", action: nil, keyEquivalent: "")
 
-        init(title: String, action: Selector?, keyEquivalent: String, symbol: String? = nil) {
+        init(title: String, action: Selector?, keyEquivalent: String, symbol: String? = nil, shortcut: String? = nil) {
             self.title = title
             self.action = action
             self.keyEquivalent = keyEquivalent
             self.symbol = symbol
+            self.shortcut = shortcut
         }
     }
 
     /// The status-bar menu. It broadly follows the Windows ZoomIt tray order
-    /// (Options first, then the modes, then Check Permissions and Quit), with
+    /// (Options first, then the modes, then Quit), with
     /// Panorama Capture as a macOS-only addition after Record and the Break
     /// Timer placed at the end of the mode group (below Panorama Capture).
     static func statusMenuEntries() -> [StatusMenuEntry] {
         [
             StatusMenuEntry(title: L10n.t("Settings…", "設定…"), action: #selector(AppController.showSettings), keyEquivalent: ",", symbol: "gearshape"),
             .separator,
-            StatusMenuEntry(title: L10n.t("Draw", "畫筆"), action: #selector(AppController.activateDrawWithoutZoom), keyEquivalent: "", symbol: "pencil.tip"),
-            StatusMenuEntry(title: L10n.t("Static Zoom", "靜態放大"), action: #selector(AppController.activateStaticZoom), keyEquivalent: "", symbol: "plus.magnifyingglass"),
-            StatusMenuEntry(title: L10n.t("Live Zoom", "即時放大"), action: #selector(AppController.activateLiveZoom), keyEquivalent: "", symbol: "dot.viewfinder"),
-            StatusMenuEntry(title: L10n.t("Screenshot", "截圖"), action: #selector(AppController.captureRegion), keyEquivalent: "", symbol: "camera.viewfinder"),
-            StatusMenuEntry(title: L10n.t("Get Text and QR Codes", "擷取文字與 QR 碼"), action: #selector(AppController.recognizeText), keyEquivalent: "", symbol: "text.viewfinder"),
-            StatusMenuEntry(title: L10n.t("Record Screen", "錄製螢幕"), action: #selector(AppController.toggleRecording), keyEquivalent: "", symbol: "record.circle"),
-            StatusMenuEntry(title: L10n.t("Panorama Capture", "長截圖"), action: #selector(AppController.startPanorama), keyEquivalent: "", symbol: "rectangle.split.1x2"),
-            StatusMenuEntry(title: L10n.t("Mirror Window (DemoMirror)", "鏡像視窗（DemoMirror）"), action: #selector(AppController.toggleDemoMirror), keyEquivalent: "", symbol: "rectangle.on.rectangle"),
-            StatusMenuEntry(title: L10n.t("Break Timer", "休息計時器"), action: #selector(AppController.toggleBreakTimer), keyEquivalent: "", symbol: "timer"),
-            StatusMenuEntry(title: L10n.t("Show Keystrokes", "顯示按鍵"), action: #selector(AppController.toggleKeystrokes), keyEquivalent: "", symbol: "command"),
-            StatusMenuEntry(title: L10n.t("Spotlight", "聚光燈"), action: #selector(AppController.toggleSpotlight), keyEquivalent: "", symbol: "lightbulb"),
-            StatusMenuEntry(title: L10n.t("Live Captions", "即時字幕"), action: #selector(AppController.toggleCaptions), keyEquivalent: "", symbol: "captions.bubble"),
-            StatusMenuEntry(title: L10n.t("Whiteboard", "白板"), action: #selector(AppController.toggleWhiteboard), keyEquivalent: "", symbol: "rectangle.and.pencil.and.ellipsis"),
+            StatusMenuEntry(title: L10n.t("Draw", "畫筆"), action: #selector(AppController.activateDrawWithoutZoom), keyEquivalent: "", symbol: "pencil.tip", shortcut: "Draw"),
+            StatusMenuEntry(title: L10n.t("Static Zoom", "靜態放大"), action: #selector(AppController.activateStaticZoom), keyEquivalent: "", symbol: "plus.magnifyingglass", shortcut: "Static Zoom"),
+            StatusMenuEntry(title: L10n.t("Live Zoom", "即時放大"), action: #selector(AppController.activateLiveZoom), keyEquivalent: "", symbol: "dot.viewfinder", shortcut: "Live Zoom"),
+            StatusMenuEntry(title: L10n.t("Screenshot", "截圖"), action: #selector(AppController.captureRegion), keyEquivalent: "", symbol: "camera.viewfinder", shortcut: "Snip"),
+            StatusMenuEntry(title: L10n.t("Get Text and QR Codes", "擷取文字與 QR 碼"), action: #selector(AppController.recognizeText), keyEquivalent: "", symbol: "text.viewfinder", shortcut: "OCR Snip"),
+            StatusMenuEntry(title: L10n.t("Record Screen", "錄製螢幕"), action: #selector(AppController.toggleRecording), keyEquivalent: "", symbol: "record.circle", shortcut: "Record Screen"),
+            StatusMenuEntry(title: L10n.t("Panorama Capture", "長截圖"), action: #selector(AppController.startPanorama), keyEquivalent: "", symbol: "rectangle.split.1x2", shortcut: "Panorama"),
+            StatusMenuEntry(title: L10n.t("Mirror Window", "鏡像視窗"), action: #selector(AppController.toggleDemoMirror), keyEquivalent: "", symbol: "rectangle.on.rectangle", shortcut: "DemoMirror"),
+            StatusMenuEntry(title: L10n.t("Break Timer", "休息計時器"), action: #selector(AppController.toggleBreakTimer), keyEquivalent: "", symbol: "timer", shortcut: "Break Timer"),
+            StatusMenuEntry(title: L10n.t("Show Keystrokes", "顯示按鍵"), action: #selector(AppController.toggleKeystrokes), keyEquivalent: "", symbol: "command", shortcut: "Show Keystrokes"),
+            StatusMenuEntry(title: L10n.t("Spotlight", "聚光燈"), action: #selector(AppController.toggleSpotlight), keyEquivalent: "", symbol: "lightbulb", shortcut: "Spotlight"),
+            StatusMenuEntry(title: L10n.t("Live Captions", "即時字幕"), action: #selector(AppController.toggleCaptions), keyEquivalent: "", symbol: "captions.bubble", shortcut: "Live Captions"),
+            StatusMenuEntry(title: L10n.t("Whiteboard", "白板"), action: #selector(AppController.toggleWhiteboard), keyEquivalent: "", symbol: "rectangle.and.pencil.and.ellipsis", shortcut: "Whiteboard"),
             .separator,
-            StatusMenuEntry(title: L10n.t("Check Permissions", "檢查權限"), action: #selector(AppController.checkPermissions), keyEquivalent: "", symbol: "checkmark.shield"),
-            StatusMenuEntry(title: L10n.t("Quit", "結束 TeachLens"), action: #selector(AppController.quit), keyEquivalent: "q", symbol: "power")
+            StatusMenuEntry(title: L10n.t("Quit TeachLens", "結束 TeachLens"), action: #selector(AppController.quit), keyEquivalent: "q", symbol: "power")
         ]
     }
 
@@ -690,5 +697,19 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private static func loadTeachLensIcon() -> NSImage? {
         TeachLensAppIcon.loadTemplateIcon()
+    }
+}
+
+extension AppDelegate: NSMenuDelegate {
+    /// The Tools submenu opens: show the shortcuts as they are set now. They are
+    /// badges, not key equivalents: the global shortcut does the work, and a
+    /// menu that also reacted to the keys would switch a tool twice.
+    public func menuNeedsUpdate(_ menu: NSMenu) {
+        let keys = Dictionary(HotkeyConflicts.registeredShortcuts(app: UserDefaultsSettingsStore().load())
+            .map { ($0.name, HotkeyConflicts.displayString(keyCode: $0.keyCode, modifiers: $0.modifiers)) },
+            uniquingKeysWith: { first, _ in first })
+        for (item, name) in toolShortcuts {
+            item.badge = keys[name].map { NSMenuItemBadge(string: $0) }
+        }
     }
 }

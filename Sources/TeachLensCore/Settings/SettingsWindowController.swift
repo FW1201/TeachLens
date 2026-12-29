@@ -24,8 +24,6 @@ private final class LinkButton: NSButton {
 final class SettingsWindowController: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTableViewDelegate {
     private let settingsStore: SettingsStore
     private let onHotKeyChange: () -> Void
-    private let onSuspendHotkeys: () -> Void
-    private let onResumeHotkeys: () -> Void
     private let onRequestMicrophone: () -> Void
     private let onRequestSpeechRecognition: () -> Void
     private let onRequestCamera: () -> Void
@@ -45,8 +43,6 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTableViewDat
         store: settingsStore,
         access: userSelectedResourceAccess,
         onHotKeyChange: onHotKeyChange,
-        onSuspendHotkeys: onSuspendHotkeys,
-        onResumeHotkeys: onResumeHotkeys,
         requestMicrophone: onRequestMicrophone,
         requestSpeechRecognition: onRequestSpeechRecognition,
         requestCamera: onRequestCamera,
@@ -66,8 +62,6 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTableViewDat
     init(
         settingsStore: SettingsStore,
         onHotKeyChange: @escaping () -> Void,
-        onSuspendHotkeys: @escaping () -> Void,
-        onResumeHotkeys: @escaping () -> Void,
         onRequestMicrophone: @escaping () -> Void,
         onRequestSpeechRecognition: @escaping () -> Void,
         onRequestCamera: @escaping () -> Void,
@@ -82,8 +76,6 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTableViewDat
         self.spotlightController = spotlightController
         self.settingsStore = settingsStore
         self.onHotKeyChange = onHotKeyChange
-        self.onSuspendHotkeys = onSuspendHotkeys
-        self.onResumeHotkeys = onResumeHotkeys
         self.onRequestMicrophone = onRequestMicrophone
         self.onRequestSpeechRecognition = onRequestSpeechRecognition
         self.onRequestCamera = onRequestCamera
@@ -111,7 +103,6 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTableViewDat
         toolModel.reload()
         toolModel.window = window
         NSApp.activate(ignoringOtherApps: true)
-        window.center()
         window.makeKeyAndOrderFront(nil)
     }
 
@@ -130,10 +121,22 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTableViewDat
         }
     }
 
+    /// The pane on screen, by its stable id.
+    var selectedPane: String? {
+        guard let group = settingsTabView?.selectedTabViewItem?.identifier as? String else { return nil }
+        guard let switcher = groupSwitchers[group],
+              switcher.members.indices.contains(switcher.control.selectedSegment) else { return group }
+        return switcher.members[switcher.control.selectedSegment]
+    }
+
     func windowWillClose(_ notification: Notification) {
-        // Cancel any in-progress recording (which resumes the global hotkeys if
-        // they were suspended for capture).
-        toolModel.finishRecording()
+        ShortcutCapture.stop()
+    }
+
+    /// Behind another window nobody sees that a shortcut is being recorded, and
+    /// TeachLens's own shortcuts would stay paused.
+    func windowDidResignKey(_ notification: Notification) {
+        ShortcutCapture.stop()
     }
 
     // MARK: - Window construction
@@ -326,9 +329,14 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTableViewDat
     /// Rebuilds the window in the newly chosen language.
     func reloadForLanguageChange() {
         let wasVisible = window?.isVisible ?? false
+        let pane = selectedPane
+        ShortcutCapture.stop()
+        window?.setFrameAutosaveName("") // two windows can't share the name
         window?.orderOut(nil)
         window = nil
-        if wasVisible { show() }
+        guard wasVisible else { return }
+        show()
+        if let pane { select(pane: pane) }
     }
 
     private func makeWindow() -> NSWindow {
@@ -422,7 +430,6 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTableViewDat
         window.contentViewController = makeSplitViewController(content: container)
         window.isReleasedWhenClosed = false
         window.delegate = self
-        Self.configureAlwaysOnTop(window)
 
         // Size the window to fit the tallest pane, leaving room for the sidebar
         // alongside it and keeping it tall enough that the sidebar's full pane
@@ -435,6 +442,9 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTableViewDat
             width: max(fitting.width + Self.sidebarWidth, 480),
             height: max(fitting.height, sidebarNeededHeight, 360)
         ))
+        // Opens where the teacher last left it.
+        if !window.setFrameUsingName(Self.frameName) { window.center() }
+        window.setFrameAutosaveName(Self.frameName)
         return window
     }
 
@@ -503,14 +513,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTableViewDat
         return container
     }
 
-    /// Configures the settings window to behave like the Windows Options dialog:
-    /// it floats above other windows so it can never get lost behind them. If it
-    /// did, TeachLens's hotkeys (suspended while the dialog is open) would stay
-    /// suspended and the app would appear broken with no obvious way to recover.
-    static func configureAlwaysOnTop(_ window: NSWindow) {
-        window.level = .floating
-        window.hidesOnDeactivate = false
-    }
+    private static let frameName = "TeachLensSettings"
 
     private func makeTabItem(label: String, view: NSView) -> NSTabViewItem {
         let item = NSTabViewItem(identifier: label)

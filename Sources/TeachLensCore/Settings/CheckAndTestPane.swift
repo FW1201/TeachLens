@@ -57,9 +57,13 @@ struct CheckAndTestPane: View {
                         }
                     }
                 }
-                Text(L10n.t("After allowing Screen Recording or Input Monitoring, quit and reopen TeachLens.",
-                            "開啟「螢幕錄製」或「輸入監控」後，請結束並重新打開 TeachLens。"))
-                    .font(.caption).foregroundStyle(.secondary)
+                HStack {
+                    Text(L10n.t("After allowing Screen Recording, Input Monitoring or Auto Typing, reopen TeachLens.",
+                                "開啟「螢幕錄製」「輸入監控」或自動打字的權限後，請重新打開 TeachLens。"))
+                        .font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    RelaunchButton()
+                }
             }
 
             Section(L10n.t("Try each feature (no shortcut needed)", "逐項測試（不用快捷鍵）")) {
@@ -101,6 +105,21 @@ struct CheckAndTestPane: View {
                 }
                 testRow("snip", L10n.t("Snip a region", "截取區域"), L10n.t("Copies to the clipboard", "複製到剪貼簿")) {
                     controllers.run(.snipRegion(save: false))
+                }
+                testRow("text", L10n.t("Get text and QR codes", "擷取文字與 QR 碼"),
+                        L10n.t("Drag over some text; it is copied", "框選有文字的地方，結果會複製到剪貼簿")) {
+                    controllers.run(.snipOcr)
+                }
+                testRow("record", L10n.t("Record the screen", "錄製螢幕"), L10n.t("Press again to stop", "再按一次停止")) {
+                    controllers.run(.toggleRecording(region: false))
+                }
+                testRow("countdown", L10n.t("Class countdown (15 seconds)", "課堂倒數（15 秒）"),
+                        L10n.t("Orange for the last ten seconds, then a sound", "最後 10 秒變橘色，時間到有聲音")) {
+                    ClassCountdown.shared.tryOut()
+                }
+                testRow("qr", L10n.t("Large QR code", "大型 QR 碼"),
+                        L10n.t("Opens the TeachLens page; Esc to close", "內容是 TeachLens 網頁，按 Esc 關閉")) {
+                    QRCodeWindow.shared.show(AppInfo.repositoryURL)
                 }
             }
 

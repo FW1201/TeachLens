@@ -527,13 +527,13 @@ final class WhiteboardCanvasView: NSView, NSTextFieldDelegate {
     }
 
     override func keyDown(with event: NSEvent) {
-        guard let model else { return super.keyDown(with: event) }
-        let command = event.modifierFlags.contains(.command)
+        // ⌘A, ⌘P and the like belong to the menus and the system, not to a tool.
+        guard let model, event.modifierFlags.isDisjoint(with: [.command, .control, .option]) else {
+            return super.keyDown(with: event)
+        }
         switch Int(event.keyCode) {
         case 123: model.document.go(-1)            // ←
         case 124: model.document.go(1)             // →
-        case 6 where command:                      // ⌘Z
-            model.undo()
         case 35: model.tool = .pen                 // P
         case 4: model.tool = .highlighter          // H
         case 37: model.tool = .laser               // L
@@ -595,7 +595,7 @@ struct WhiteboardView: View {
     // MARK: Tool bar
 
     private func toolHelp(_ tool: WhiteboardTool) -> String {
-        tool.key.map { "\(tool.title)（\($0)）" } ?? tool.title
+        tool.key.map { L10n.t("\(tool.title) (\($0))", "\(tool.title)（\($0)）") } ?? tool.title
     }
 
     private func toolButton(_ tool: WhiteboardTool, index: Int) -> some View {
@@ -934,13 +934,39 @@ final class WhiteboardController: NSObject, NSWindowDelegate {
     var pageCount: Int { model.document.pages.count }
     var saveLocation: URL { store.url }
 
+    /// The shortcut hides the whiteboard only when the class can see it.
+    /// Behind another window, or on another desktop, it comes to the front.
     @objc func toggle() {
-        if let window, window.isVisible {
+        if let window, window.isVisible, window.isOnActiveSpace, window.isKeyWindow || !Self.isCovered(window) {
             window.orderOut(nil)
             saveNow()
             TeachingState.changed()
         } else {
             show()
+        }
+    }
+
+    /// Whether an ordinary window lies on part of this one. Panels that float
+    /// above everything (the toolbar, captions) don't count.
+    private static func isCovered(_ window: NSWindow) -> Bool {
+        let above = CGWindowListCopyWindowInfo([.optionOnScreenAboveWindow, .excludeDesktopElements],
+                                               CGWindowID(window.windowNumber)) as? [[String: Any]] ?? []
+        let frames = above.compactMap { info -> CGRect? in
+            guard info[kCGWindowLayer as String] as? Int == 0, (info[kCGWindowAlpha as String] as? Double ?? 1) > 0,
+                  let bounds = info[kCGWindowBounds as String] as? NSDictionary else { return nil }
+            return CGRect(dictionaryRepresentation: bounds)
+        }
+        // Core Graphics counts from the top of the first screen.
+        let top = NSScreen.screens.first?.frame.maxY ?? 0
+        let frame = window.frame
+        return isCovered(CGRect(x: frame.minX, y: top - frame.maxY, width: frame.width, height: frame.height), by: frames)
+    }
+
+    /// A few points at the edge don't hide anything.
+    static func isCovered(_ frame: CGRect, by others: [CGRect]) -> Bool {
+        others.contains {
+            let overlap = $0.intersection(frame)
+            return !overlap.isNull && overlap.width > 40 && overlap.height > 40
         }
     }
 
@@ -974,6 +1000,7 @@ final class WhiteboardController: NSObject, NSWindowDelegate {
             self.window = window
         }
         NSApp.activate(ignoringOtherApps: true)
+        if window?.isMiniaturized == true { window?.deminiaturize(nil) }
         window?.makeKeyAndOrderFront(nil)
         TeachingState.changed()
         showSharingTipOnce()

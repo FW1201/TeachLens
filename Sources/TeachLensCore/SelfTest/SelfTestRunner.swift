@@ -64,6 +64,7 @@ public enum SelfTestRunner {
         try testDemoTypeSettingsRoundTrip()
         try testDemoTypeScriptCleaningAndTokens()
         try testDemoTypeScriptDecoding()
+        try testDemoTypeSegments()
         try testDemoTypeConfiguredFileIgnoresPasteboard()
         try testDemoTypePauseBounds()
         try testDemoTypeUnicodeEncoding()
@@ -79,7 +80,7 @@ public enum SelfTestRunner {
         try testClipTransitionUpdatesOnChange()
         try testWebcamOverlayDragOrigin()
         try testTrimSavePreservesOriginal()
-        try testSettingsWindowStaysOnTop()
+        try testShortcutCapture()
         try testZoomAndLiveZoomAreSeparateTabs()
         try testDistributionSpecificSettingsTabs()
         try testSettingsPaneSymbolsResolve()
@@ -669,6 +670,16 @@ public enum SelfTestRunner {
         ], "Unexpected DemoType tokens: \(tokens)")
     }
 
+    /// The notice counts the snippets the way typing stops at them.
+    private static func testDemoTypeSegments() throws {
+        let previous = L10n.forcedLanguage
+        L10n.forcedLanguage = "en"
+        defer { L10n.forcedLanguage = previous }
+        let three = DemoTypeController.segmentTextsForTesting("one[end]two [x] [paste]a[end]b[/paste][END]three[end]\n")
+        try expect(three == ["Snippet 1 of 3", "Snippet 2 of 3", "Snippet 3 of 3"], "Unexpected snippets: \(three)")
+        try expect(DemoTypeController.segmentTextsForTesting("no marker") == [nil], "A plain script has no snippets to count")
+    }
+
     private static func testDemoTypeScriptDecoding() throws {
         try expect(DemoTypeController.decodeForTesting(Data([0xEF, 0xBB, 0xBF]) + Data("utf8".utf8)) == "utf8", "Expected UTF-8 BOM DemoType text")
         try expect(DemoTypeController.decodeForTesting(Data([0xFF, 0xFE, 0x6C, 0x00, 0x65, 0x00])) == "le", "Expected UTF-16LE DemoType text")
@@ -894,7 +905,7 @@ public enum SelfTestRunner {
     }
 
     /// The menu-bar menu broadly follows the Windows ZoomIt tray order (Options
-    /// first, modes, then Check Permissions and Quit), with Panorama as a
+    /// first, modes, then Quit), with Panorama as a
     /// macOS-only extra after Record and the Break Timer placed below Panorama
     /// Capture.
     private static func testStatusMenuOrderMatchesWindows() throws {
@@ -915,8 +926,7 @@ public enum SelfTestRunner {
             "Record Screen",    // Record
             "Panorama Capture", // macOS-only, after Record
             "Break Timer",      // moved below Panorama Capture
-            "Check Permissions",
-            "Quit"
+            "Quit TeachLens"
         ]
 
         let positions = expectedOrder.map { titles.firstIndex(of: $0) }
@@ -938,7 +948,7 @@ public enum SelfTestRunner {
 
         // Options must be first and Quit last, as on Windows.
         try expect(titles.first == "Settings…", "Expected Options/Settings to be the first menu item")
-        try expect(titles.last == "Quit", "Expected Quit to be the last menu item")
+        try expect(titles.last == "Quit TeachLens", "Expected Quit to be the last menu item")
     }
 
     /// Changing the clip transition popup from Fade to Black to Fade to White
@@ -1002,21 +1012,25 @@ public enum SelfTestRunner {
                    "Expected an edited trim save to move the exported temp file")
     }
 
-    /// The Settings dialog must stay on top like the Windows Options dialog so
-    /// it can't get hidden behind other windows (which would leave TeachLens's
-    /// hotkeys suspended and the app apparently unresponsive).
-    private static func testSettingsWindowStaysOnTop() throws {
-        let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 100, height: 100),
-            styleMask: [.titled, .closable],
-            backing: .buffered,
-            defer: true
-        )
-        // Sanity: a normal window is at the normal level and hides on deactivate
-        // is off by default; ensure our configuration changes the level.
-        SettingsWindowController.configureAlwaysOnTop(window)
-        try expect(window.level == .floating, "Expected settings window to float above other windows")
-        try expect(window.hidesOnDeactivate == false, "Expected settings window not to hide when the app deactivates")
+    /// While a shortcut is being set, the other shortcuts pause. They must come
+    /// back however the recording ends, and only one recorder may listen.
+    private static func testShortcutCapture() throws {
+        let previous = ShortcutCapture.onChange
+        defer { ShortcutCapture.onChange = previous }
+        var paused: [Bool] = []
+        ShortcutCapture.onChange = { paused.append($0) }
+        var cancelled = 0
+        ShortcutCapture.begin { cancelled += 1 }
+        try expect(ShortcutCapture.isActive && paused == [true], "Expected the shortcuts to pause, got \(paused)")
+        ShortcutCapture.begin {}
+        try expect(cancelled == 1, "Expected a second recorder to end the first")
+        ShortcutCapture.stop()
+        try expect(!ShortcutCapture.isActive && paused.last == false, "Expected the shortcuts back, got \(paused)")
+        let count = paused.count
+        ShortcutCapture.stop()
+        try expect(paused.count == count, "Expected a second stop to do nothing")
+        try expect(KeystrokeSettingsPane.scaleText(1.25) == "1.25" && KeystrokeSettingsPane.scaleText(1) == "1",
+                   "Expected sizes with their real decimals")
     }
 
     /// The Options dialog lists its panes in a sidebar, which needs a

@@ -188,17 +188,18 @@ final class VideoClipEditorController: NSObject, NSWindowDelegate, VideoTimeline
         positionLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)
         positionLabel.textColor = .secondaryLabelColor
 
-        let skipStart = transportButton("backward.end.fill", #selector(skipStart))
-        let back = transportButton("backward.fill", #selector(stepBack))
-        playButton = transportButton("play.fill", #selector(togglePlay))
-        let forward = transportButton("forward.fill", #selector(stepForward))
-        let skipEnd = transportButton("forward.end.fill", #selector(skipEnd))
+        let skipStart = transportButton("backward.end.fill", L10n.t("To the start", "回到開頭"), #selector(skipStart))
+        let back = transportButton("backward.fill", L10n.t("Back 2 seconds", "倒退 2 秒"), #selector(stepBack))
+        playButton = transportButton("play.fill", "", #selector(togglePlay))
+        showPlayState()
+        let forward = transportButton("forward.fill", L10n.t("Forward 2 seconds", "前進 2 秒"), #selector(stepForward))
+        let skipEnd = transportButton("forward.end.fill", L10n.t("To the end", "跳到結尾"), #selector(skipEnd))
 
-        volumeButton = transportButton("speaker.wave.2.fill", #selector(toggleMute))
+        volumeButton = transportButton("speaker.wave.2.fill", L10n.t("Mute", "靜音"), #selector(toggleMute))
         volumeButton.contentTintColor = .secondaryLabelColor
-        volumeButton.toolTip = L10n.t("Mute", "靜音")
         volumeSlider = NSSlider(value: 1, minValue: 0, maxValue: 1, target: self, action: #selector(volumeChanged))
         volumeSlider.widthAnchor.constraint(equalToConstant: 80).isActive = true
+        volumeSlider.setAccessibilityLabel(L10n.t("Volume", "音量"))
 
         // Centered transport controls; time on the left, volume on the right.
         let controls = NSStackView(views: [skipStart, back, playButton, forward, skipEnd])
@@ -229,7 +230,7 @@ final class VideoClipEditorController: NSObject, NSWindowDelegate, VideoTimeline
         deleteButton.toolTip = L10n.t("Delete selected timeline region (Delete). Undo with Command-Z.",
                                       "刪除時間軸上選取的片段（Delete），可用 ⌘Z 復原。")
         deleteButton.isEnabled = false
-        let transitionLabel = NSTextField(labelWithString: L10n.t("Transition:", "轉場："))
+        let transitionLabel = NSTextField(labelWithString: L10n.t("Transition between clips:", "影片之間的轉場："))
         transitionLabel.textColor = .secondaryLabelColor
         transitionPopup = NSPopUpButton()
         transitionPopup.addItems(withTitles: Transition.allCases.map(\.title))
@@ -296,9 +297,11 @@ final class VideoClipEditorController: NSObject, NSWindowDelegate, VideoTimeline
         syncTimeline()
     }
 
-    private func transportButton(_ symbol: String, _ action: Selector) -> NSButton {
+    private func transportButton(_ symbol: String, _ title: String, _ action: Selector) -> NSButton {
         let b = HoverButton(image: NSImage(systemSymbolName: symbol, accessibilityDescription: nil) ?? NSImage(),
                             target: self, action: action)
+        b.toolTip = title
+        b.setAccessibilityLabel(title)
         b.bezelStyle = .regularSquare
         b.isBordered = false
         b.contentTintColor = .labelColor
@@ -364,11 +367,16 @@ final class VideoClipEditorController: NSObject, NSWindowDelegate, VideoTimeline
     private func play() {
         if (player?.currentTime().seconds ?? 0) >= trimEnd - 0.02 { seek(trimStart) }
         player?.play(); isPlaying = true
-        playButton.image = NSImage(systemSymbolName: "pause.fill", accessibilityDescription: nil)
+        showPlayState()
     }
     private func pause() {
         player?.pause(); isPlaying = false
-        playButton.image = NSImage(systemSymbolName: "play.fill", accessibilityDescription: nil)
+        showPlayState()
+    }
+    private func showPlayState() {
+        playButton?.image = NSImage(systemSymbolName: isPlaying ? "pause.fill" : "play.fill", accessibilityDescription: nil)
+        playButton?.toolTip = isPlaying ? L10n.t("Pause (Space)", "暫停（空白鍵）") : L10n.t("Play (Space)", "播放（空白鍵）")
+        playButton?.setAccessibilityLabel(isPlaying ? L10n.t("Pause", "暫停") : L10n.t("Play", "播放"))
     }
     @objc private func skipStart() { pause(); seek(trimStart) }
     @objc private func skipEnd() { pause(); seek(trimEnd) }
@@ -433,6 +441,10 @@ final class VideoClipEditorController: NSObject, NSWindowDelegate, VideoTimeline
         }
         if event.keyCode == 51 || event.keyCode == 117 {
             commitPendingDelete()
+            return true
+        }
+        if event.keyCode == 49, event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty {
+            if !event.isARepeat { togglePlay() }
             return true
         }
         return false
@@ -568,7 +580,8 @@ final class VideoClipEditorController: NSObject, NSWindowDelegate, VideoTimeline
             let previous = pieces[index - 1]
             let current = pieces[index]
             if current.oldStart - previous.oldEnd > 0.001 {
-                joinTransitions.append(selectedTransition)
+                // A cut out of the middle of a sentence should not be noticed.
+                joinTransitions.append(.none)
                 joinKinds.append(.delete)
             } else if previous.index + 1 == current.index,
                       abs(previous.oldEnd - previous.segmentOldEnd) <= 0.001,
@@ -704,7 +717,7 @@ final class VideoClipEditorController: NSObject, NSWindowDelegate, VideoTimeline
         playerView?.player = nil
         player = nil
         isPlaying = false
-        playButton?.image = NSImage(systemSymbolName: "play.fill", accessibilityDescription: nil)
+        showPlayState()
     }
 
     // MARK: - Composition

@@ -131,7 +131,9 @@ final class CaptionController: NSObject, NSMenuItemValidation {
     /// Students can see the captions.
     var isShowing: Bool { isRunning && !hidden }
 
-    private(set) var transcript: [CaptionSegment] = []
+    private(set) var transcript: [CaptionSegment] = [] {
+        didSet { if transcript.isEmpty != oldValue.isEmpty { TeachingState.changed() } }
+    }
     /// The sentences that were exported or saved with a class record.
     private var saved = IndexSet()
 
@@ -198,6 +200,7 @@ final class CaptionController: NSObject, NSMenuItemValidation {
         settings.fontSize = min(max(settings.fontSize, 16), 72)
         guard settings != old else { return }
         store.save(settings)
+        TeachingState.changed()
         model.language = Self.shortLanguage(settings.localeIdentifier)
         model.fontSize = settings.fontSize
         model.atTop = settings.atTop
@@ -397,6 +400,11 @@ final class CaptionController: NSObject, NSMenuItemValidation {
                + (microphone ? "Privacy_Microphone" : "Privacy_SpeechRecognition")) {
             NSWorkspace.shared.open(url)
         }
+    }
+
+    /// Otherwise Apple's servers do it, and the voice leaves this Mac.
+    static func recognizesOnThisMac(_ localeIdentifier: String) -> Bool {
+        SFSpeechRecognizer(locale: Locale(identifier: localeIdentifier))?.supportsOnDeviceRecognition ?? false
     }
 
     private func beginSession() {

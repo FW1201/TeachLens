@@ -293,6 +293,7 @@ final class SpotlightController: NSObject, NSMenuItemValidation {
         settings.dimming = min(max(settings.dimming, SpotlightSettings.dimmingRange.lowerBound), SpotlightSettings.dimmingRange.upperBound)
         guard settings != old else { return }
         store.save(settings)
+        TeachingState.changed()
         refreshRunningState()
         if old.toggleKeyCode != settings.toggleKeyCode || old.toggleModifiers != settings.toggleModifiers {
             onHotkeyChange?()

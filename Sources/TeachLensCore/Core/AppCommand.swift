@@ -1,3 +1,5 @@
+import CoreGraphics
+
 enum AppCommand: Equatable {
     case activateStaticZoom
     case activateLiveZoom
@@ -12,6 +14,7 @@ enum AppCommand: Equatable {
     case setHighlightColor(AnnotationColor)
     case increasePenWidth
     case decreasePenWidth
+    case setPenWidth(CGFloat)
     case undo
     case clear
     case snipRegion(save: Bool)

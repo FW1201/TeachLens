@@ -9,6 +9,7 @@ final class PenPalette {
     enum Action {
         case tool(AnnotationTool)
         case color(AnnotationColor)
+        case width(CGFloat)
         case undo, clear, leave
     }
 
@@ -16,7 +17,8 @@ final class PenPalette {
     static var isEnabled: Bool { UserDefaults.standard.object(forKey: preference) as? Bool ?? true }
 
     static let tools: [AnnotationTool] = [.pen, .highlighter, .line, .arrow, .rectangle, .ellipse, .text]
-    static let colors: [AnnotationColor] = [.red, .blue, .green, .yellow, .white, .black]
+    static let colors: [AnnotationColor] = [.red, .orange, .yellow, .green, .blue, .pink, .white, .black]
+    static let widths: [CGFloat] = [2, 5, 10, 20]
 
     /// The real pointer has to show while it is on the strip.
     var onPointerInside: ((Bool) -> Void)?
@@ -25,9 +27,10 @@ final class PenPalette {
     private let model = PenPaletteModel()
     private var panel: NSPanel?
 
-    func show(on screen: CGRect, tool: AnnotationTool, color: AnnotationColor, stroking: Bool) {
+    func show(on screen: CGRect, tool: AnnotationTool, color: AnnotationColor, width: CGFloat, stroking: Bool) {
         if model.tool != tool { model.tool = tool }
         if model.color != color { model.color = color }
+        if model.width != width { model.width = width }
         if model.stroking != stroking { model.stroking = stroking }
         if let panel, panel.isVisible { return }
         let panel = self.panel ?? makePanel()
@@ -69,6 +72,7 @@ final class PenPalette {
 private final class PenPaletteModel: ObservableObject {
     @Published var tool: AnnotationTool = .pen
     @Published var color: AnnotationColor = .red
+    @Published var width: CGFloat = AnnotationStyle.default.rootWidth
     @Published var stroking = false
 }
 
@@ -120,6 +124,11 @@ private struct PenPaletteView: View {
             }
             .frame(width: 41)
             ChromeDivider(vertical: false)
+            LazyVGrid(columns: [GridItem(.fixed(18), spacing: 5), GridItem(.fixed(18))], spacing: 5) {
+                ForEach(Array(PenPalette.widths.enumerated()), id: \.offset) { index, width in widthDot(width, index: index) }
+            }
+            .frame(width: 41)
+            ChromeDivider(vertical: false)
             button("arrow.uturn.backward", L10n.t("Undo (⌘Z)", "復原（⌘Z）")) { run(.undo) }
             button("trash", L10n.t("Clear all (E) — Undo brings it back", "全部清除（E），按復原可救回")) { run(.clear) }
             button("xmark", L10n.t("Leave (Esc)", "離開（Esc）")) { run(.leave) }
@@ -139,6 +148,23 @@ private struct PenPaletteView: View {
             .help(help)
             .accessibilityLabel(help)
             .accessibilityAddTraits(isOn ? .isSelected : [])
+    }
+
+    private func widthDot(_ width: CGFloat, index: Int) -> some View {
+        let isOn = model.width == width
+        let title = WhiteboardView.widthTitle(WhiteboardModel.widths[index])
+        return Button { run(.width(width)) } label: {
+            Circle()
+                .fill(Color.primary)
+                .frame(width: 4 + CGFloat(index) * 3, height: 4 + CGFloat(index) * 3)
+                .frame(width: 18, height: 18)
+                .overlay { if isOn { Circle().strokeBorder(Color.accentColor, lineWidth: 2) } }
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .help(title)
+        .accessibilityLabel(L10n.t("Line width: \(title)", "線條粗細：\(title)"))
+        .accessibilityAddTraits(isOn ? .isSelected : [])
     }
 
     private func swatch(_ color: AnnotationColor) -> some View {

@@ -65,11 +65,15 @@ final class ShortcutCard {
             "Snip": "截圖", "Snip to File": "截圖存檔", "OCR Snip": "辨識文字", "Record Screen": "錄製全螢幕",
             "Record Region": "錄製區域", "Panorama": "長截圖", "Panorama to File": "長截圖存檔",
             "DemoMirror": "鏡像視窗", "DemoMirror Region": "鏡像區域", "DemoMirror Window": "鏡像單一視窗",
-            "DemoType": "自動打字", "DemoType Reset": "自動打字重設", "Show Keystrokes": "按鍵顯示",
+            "DemoType": "自動打字", "DemoType Reset": "自動打字回上一段", "Show Keystrokes": "按鍵顯示",
             "Spotlight": "聚光燈", "Live Captions": "即時字幕", "Whiteboard": "白板",
             "Hide Overlays": "隱藏所有畫面提示", "Class Countdown": "課堂倒數",
         ]
-        return L10n.isChinese ? (names[name] ?? name) : name
+        let english = [
+            "OCR Snip": "Text Recognition", "DemoMirror": "Mirror Screen", "DemoMirror Region": "Mirror Region",
+            "DemoMirror Window": "Mirror Window", "DemoType": "Auto Typing", "DemoType Reset": "Auto Typing: Back One",
+        ]
+        return L10n.isChinese ? (names[name] ?? name) : (english[name] ?? name)
     }
 
     private func show() {
