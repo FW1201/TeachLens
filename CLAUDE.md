@@ -9,8 +9,10 @@ Read [`AGENTS.md`](AGENTS.md) first: build commands, code map and conventions.
   whiteboard redo/ellipse/move/duplicate, drawing on the live screen, recording countdown and
   1080p, optional shortcuts, class time, microphone check). Not approved: 08 (transcript on
   disk). Waiting: 06 (caption word list, after test F-12). Postponed: 10–16.
-- 2026-12-29: beta.10 builds without warnings and the self-tests pass. Nothing in it was tried by
-  hand. Checklist: `docs/test-plans/2026-12-29-full-checklist.md` (245 cases, 70 of them first).
+- 2026-12-29: beta.10 was tried on the owner's Mac with real mouse, keyboard and microphone: 130 of
+  245 cases pass (`docs/test-plans/2026-12-29-full-checklist.md`); two rounds of fixes followed, see
+  the end of the test report. Not yet retried: text after `[paste]` in Auto Typing. Not tested:
+  Keynote/PowerPoint shows, a second display, a camera, real online meetings.
 - beta.9 (never released) contains the repair round (beta.6 to beta.8, never
   released separately) and the owner-approved list A1–A12, B1–B7, C1–C5: safe recordings with
   pause, capture card and history, text and QR recognition, saved texts, whiteboard paste, pen
@@ -23,7 +25,7 @@ Read [`AGENTS.md`](AGENTS.md) first: build commands, code map and conventions.
 - 2026-12-27: a second round covered screenshots, panorama, recording sound, captions, screen sharing
   and the menus; fixes: panorama joining, dark glass behind keystrokes and captions, permission notices.
   Keystroke display, Auto Typing, saving through the save dialogs and the toolbar by mouse were skipped.
-- The features after beta.5 have still not been tested by hand. Say so when reporting.
+- Cases without a "beta.10 通過" mark in the checklist are untested. Say so when reporting.
 - Work branch: `claude/kind-wright-s320u2`, restarted from `main` after each merge.
   Open a draft PR for new work; merge only when the owner asks.
 - CI (`.github/workflows/build.yml`) builds on **macOS 26 only**. The macOS 15 job was dropped
