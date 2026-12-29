@@ -4,7 +4,9 @@ Read [`AGENTS.md`](AGENTS.md) first: build commands, code map and conventions.
 
 ## Status (2026-12-30)
 
-- `VERSION` is **`1.3.0-beta.10`**: beta.9 plus the owner-approved plan
+- `VERSION` is **`1.3.0-beta.11`**: beta.10 plus a review of every feature (contrast on glass,
+  whiteboard ink, mirroring, Auto Typing, guide; see the end of the test report). Not hand-tested.
+- beta.10 is beta.9 plus the owner-approved plan
   `docs/plans/2026-12-29-next-phase-plan.md` (18 fixes, 16 tweaks, additions 01–05, 07, 09:
   whiteboard redo/ellipse/move/duplicate, drawing on the live screen, recording countdown and
   1080p, optional shortcuts, class time, microphone check). Not approved: 08 (transcript on
@@ -18,12 +20,11 @@ Read [`AGENTS.md`](AGENTS.md) first: build commands, code map and conventions.
   `release.yml` are drafts that stay off. What is left before 1.3.0:
   `docs/plans/2026-12-30-release-readiness.md`. All windows share one backdrop (`WindowBackdrop`),
   capsule buttons and `ChromeSwatch`/`ChromeWidthDot`; use them for new UI.
-- 2026-12-30, after the release: a code review of every feature, not released (see the end of the test
-  report). Glass panels carry a thin base layer (`glassBase`); the whiteboard pen draws in `model.ink`.
+- Glass panels carry a thin base layer (`glassBase`); the whiteboard pen draws in `model.ink`.
 - beta.9 (never released) contains the repair round (beta.6 to beta.8, never
   released separately) and the owner-approved list A1–A12, B1–B7, C1–C5: safe recordings with
   pause, capture card and history, text and QR recognition, saved texts, whiteboard paste, pen
-  palette, end-of-class save, class countdown controls. Latest release: beta.10, published from the
+  palette, end-of-class save, class countdown controls. Latest release: beta.11, published from the
   owner's Mac on 2026-12-30.
 - 2026-12-27: beta.9 builds without warnings on a Mac (Xcode 27.3); self-tests pass, also under
   the thread, address and undefined-behavior sanitizers. A repair round followed (recordings kept
