@@ -136,6 +136,10 @@ struct AppSettings: Equatable {
     var pauseRecordHotKeyModifiers: UInt = 0
     var classSessionHotKeyCode: Int = 0
     var classSessionHotKeyModifiers: UInt = 0
+    /// "3, 2, 1" before a recording starts.
+    var recordCountdown = true
+    /// Records at most a Full HD picture, for a smaller file.
+    var recordFullHD = false
 
     static let defaults = AppSettings(
         defaultZoomFactor: 2,
@@ -265,6 +269,8 @@ final class UserDefaultsSettingsStore: SettingsStore {
         static let pauseRecordHotKeyModifiers = "pauseRecordHotKeyModifiers"
         static let classSessionHotKeyCode = "classSessionHotKeyCode"
         static let classSessionHotKeyModifiers = "classSessionHotKeyModifiers"
+        static let recordCountdown = "recordCountdown"
+        static let recordFullHD = "recordFullHD"
         static let breakHotKeyCode = "breakHotKeyCode"
         static let breakHotKeyModifiers = "breakHotKeyModifiers"
         static let breakDurationMinutes = "breakDurationMinutes"
@@ -487,6 +493,11 @@ final class UserDefaultsSettingsStore: SettingsStore {
             settings.classSessionHotKeyModifiers = UInt(bitPattern: defaults.integer(forKey: Key.classSessionHotKeyModifiers))
         }
 
+        if defaults.object(forKey: Key.recordCountdown) != nil {
+            settings.recordCountdown = defaults.bool(forKey: Key.recordCountdown)
+        }
+        settings.recordFullHD = defaults.bool(forKey: Key.recordFullHD)
+
         if defaults.object(forKey: Key.breakHotKeyCode) != nil {
             settings.breakHotKeyCode = defaults.integer(forKey: Key.breakHotKeyCode)
         }
@@ -638,6 +649,8 @@ final class UserDefaultsSettingsStore: SettingsStore {
         defaults.set(Int(bitPattern: settings.pauseRecordHotKeyModifiers), forKey: Key.pauseRecordHotKeyModifiers)
         defaults.set(settings.classSessionHotKeyCode, forKey: Key.classSessionHotKeyCode)
         defaults.set(Int(bitPattern: settings.classSessionHotKeyModifiers), forKey: Key.classSessionHotKeyModifiers)
+        defaults.set(settings.recordCountdown, forKey: Key.recordCountdown)
+        defaults.set(settings.recordFullHD, forKey: Key.recordFullHD)
         defaults.set(settings.breakHotKeyCode, forKey: Key.breakHotKeyCode)
         defaults.set(Int(bitPattern: settings.breakHotKeyModifiers), forKey: Key.breakHotKeyModifiers)
         defaults.set(settings.breakDurationMinutes, forKey: Key.breakDurationMinutes)

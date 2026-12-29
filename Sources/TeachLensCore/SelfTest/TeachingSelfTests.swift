@@ -20,6 +20,9 @@ enum TeachingSelfTests {
         try testDrawingKeys()
         try testLiveInk()
         try testOptionalShortcuts()
+        try testRecordingSizeAndSettings()
+        try testClassClock()
+        try testMicrophoneLevel()
         try testWindowsEquivalents()
         try testCaptionFormats()
         try testCaptionSentenceTracker()
@@ -618,6 +621,52 @@ enum TeachingSelfTests {
         let saved = store.load()
         try expect(saved == settings && registered(saved) == optional, "Chosen shortcuts should be saved and registered")
         try expect(HotkeyConflicts.conflict(keyCode: 35, modifiers: modifiers, app: saved) == "Pause Recording", "And they count as taken")
+    }
+
+    private static func testRecordingSizeAndSettings() throws {
+        func size(_ width: Int, _ height: Int, _ fullHD: Bool = true) -> [Int] {
+            let result = RecordingSize.fitted(width: width, height: height, fullHD: fullHD)
+            return [result.width, result.height]
+        }
+        try expect(size(5120, 2880) == [1920, 1080] && size(1080 * 4, 1920 * 4) == [1080, 1920], "A 5K screen fits Full HD, standing too")
+        try expect(size(3024, 1964) == [1662, 1080], "The shape is kept, in even pixels: \(size(3024, 1964))")
+        try expect(size(1280, 721) == [1280, 721] && size(5120, 2880, false) == [5120, 2880], "Never larger, and untouched at original size")
+        try expect(size(6000, 3) == [1920, 2], "A sliver still has a picture")
+
+        let suite = "TeachLensSelfTest.Record.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suite) else { throw SelfTestError.failure("defaults") }
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = UserDefaultsSettingsStore(defaults: defaults)
+        var settings = store.load()
+        try expect(settings.recordCountdown && !settings.recordFullHD, "Count down, at original size, unless told otherwise")
+        settings.recordCountdown = false
+        settings.recordFullHD = true
+        store.save(settings)
+        try expect(store.load() == settings, "Both choices should be saved")
+    }
+
+    private static func testClassClock() throws {
+        let start = Date(timeIntervalSince1970: 1_000_000)
+        func minutes(_ seconds: Double) -> Int { ClassSession.minutes(from: start, to: start.addingTimeInterval(seconds)) }
+        try expect(minutes(0) == 0 && minutes(58) == 0 && minutes(59.99) == 1 && minutes(60.2) == 1 && minutes(3000) == 50,
+                   "Whole minutes, also when the clock ticks a hair early")
+        try expect(minutes(-500) == 0, "A clock set back must not show negative time")
+    }
+
+    private static func testMicrophoneLevel() throws {
+        func level(_ samples: [Float]) -> Double { samples.withUnsafeBufferPointer(SoundLevel.decibels) }
+        try expect(level([]) == -160 && level([0, 0]) == -160 && abs(level([0.1, -1]) ) < 0.001 && abs(level([0.1]) + 20) < 0.001,
+                   "Decibels follow the loudest sample")
+        try expect(SoundLevel.bar(-160) == 0 && SoundLevel.bar(0) == 1 && SoundLevel.bar(6) == 1, "The bar stays within its track")
+        try expect(SoundLevel.isSpeech(-20) && !SoundLevel.isSpeech(-45), "Room noise is not speech")
+
+        let quiet = MicrophoneCheck()
+        quiet.update(decibels: -50, elapsed: 2)
+        try expect(quiet.result == nil && quiet.bar < 0.1, "Before it listens there is no verdict")
+        quiet.update(decibels: -10, elapsed: 3)
+        let loud = quiet.bar
+        quiet.update(decibels: -160, elapsed: 9)
+        try expect(quiet.result == .heard && quiet.bar < loud && quiet.bar > 0.5, "Once heard it stays heard, and the bar sinks slowly")
     }
 
     private static func testPenMemory() throws {

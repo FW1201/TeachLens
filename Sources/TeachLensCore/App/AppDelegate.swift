@@ -210,6 +210,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.classStateChanged(inClass)
             if !inClass { modeCoordinator?.liveInk.stop() }
         }
+        classSession.onMinute = { [weak self] minutes in
+            self?.graphicalTools?.classMinutes = minutes
+            self?.updateRecordingIndicator()
+        }
         modeCoordinator.onToggleClass = { [weak classSession] in classSession?.toggle() }
         classSession.onRecordChange = { [weak self] in self?.updateClassRecordItem() }
         classSession.openCheck = { [weak self] in self?.appController?.openSettingsPane("Check") }
@@ -317,12 +321,17 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         pauseItem?.image = Self.menuSymbol(recordingPaused ? "play.circle" : "pause.circle")
         recordingClock?.invalidate()
         recordingClock = nil
+        // In class: how long it has been going on, next to the icon. During a
+        // recording its own time stands there, and the class time in the menu.
+        let classTime = classSession?.minutes.map(ClassSession.text(minutes:))
+        classItem?.badge = classTime.map { NSMenuItemBadge(string: $0) }
         guard isRecording else {
             button.image = Self.menuBarIcon()
-            button.title = button.image == nil ? "TeachLens" : ""
-            button.imagePosition = button.image == nil ? .noImage : .imageOnly
+            button.font = .monospacedDigitSystemFont(ofSize: NSFont.systemFontSize(for: .small), weight: .medium)
+            button.title = classTime.map { " " + $0 } ?? (button.image == nil ? "TeachLens" : "")
+            button.imagePosition = button.image == nil ? .noImage : classTime == nil ? .imageOnly : .imageLeading
             button.contentTintColor = classSession?.inClass == true ? .systemGreen : nil
-            statusItem.length = NSStatusItem.squareLength
+            statusItem.length = classTime == nil && button.image != nil ? NSStatusItem.squareLength : NSStatusItem.variableLength
             return
         }
         button.image = Self.recordingIcon(paused: recordingPaused, voice: voice)
@@ -524,7 +533,6 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         item.menu = menu
         statusItem = item
         classStateChanged(classSession?.inClass ?? false)
-        updateRecordingIndicator()
         return item
     }
 
@@ -587,9 +595,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     private func classStateChanged(_ inClass: Bool) {
         classItem?.title = inClass ? L10n.t("End Class", "下課") : L10n.t("Start Class", "開始上課")
         classItem?.image = Self.menuSymbol(inClass ? "stop.circle" : "play.circle")
-        if !isRecording {
-            statusItem?.button?.contentTintColor = inClass ? .systemGreen : nil
-        }
+        updateRecordingIndicator()
         updateKeepAwake()
     }
 

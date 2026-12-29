@@ -629,6 +629,7 @@ final class RecordingController {
     private let webcam: WebcamOverlayController
     private let sampleQueue = DispatchQueue(label: "com.teachlens.recorder.samples")
     private var clipEditor: VideoClipEditorController?
+    private let countdown = RecordingCountdown()
     /// Called when the recording pauses or goes on.
     var onPauseChange: ((Bool) -> Void)?
     /// Whether the teacher's voice is being recorded right now.
@@ -657,7 +658,9 @@ final class RecordingController {
     /// Toggles recording. When starting, `region` chooses whole-screen vs. a
     /// dragged region. `onStateChange(true/false)` reports start/stop.
     func toggle(region: Bool, onStateChange: @escaping (Bool) -> Void) {
-        if isStoppingRecording || isFinalizingRecording || isStartingRecording || clipEditor != nil {
+        if countdown.isCounting {
+            countdown.cancel()
+        } else if isStoppingRecording || isFinalizingRecording || isStartingRecording || clipEditor != nil {
             NSSound.beep()
         } else if isRecording {
             stop()
@@ -766,9 +769,17 @@ final class RecordingController {
         // Show the webcam picture-in-picture overlay (if enabled), positioned
         // inside the recorded area so it appears within the recording.
         Task { @MainActor in
+            let settings = self.settingsStore.load()
+            let area = self.recordedArea(display: display, region: sourceRect)
+            await self.webcam.start(settings: settings, area: area)
+            if settings.recordCountdown, await !self.countdown.run(over: area) {
+                // Pressed again before it began: nothing was recorded.
+                self.cleanup()
+                return
+            }
             do {
-                await self.webcam.start(settings: self.settingsStore.load(), area: self.recordedArea(display: display, region: sourceRect))
                 try await self.startStreaming(display: display, sourceRect: sourceRect)
+                self.countdown.hide()
                 self.isStartingRecording = false
                 self.isRecording = true
                 self.timeline = RecordingTimeline(startedAt: Self.captureClock.seconds)
@@ -843,16 +854,10 @@ final class RecordingController {
 
         let scale = display.scaleFactor
         let configuration = SCStreamConfiguration()
-        let pixelWidth: Int
-        let pixelHeight: Int
-        if let sourceRect {
-            configuration.sourceRect = sourceRect
-            pixelWidth = Int(sourceRect.width * scale)
-            pixelHeight = Int(sourceRect.height * scale)
-        } else {
-            pixelWidth = Int(display.frame.width * scale)
-            pixelHeight = Int(display.frame.height * scale)
-        }
+        if let sourceRect { configuration.sourceRect = sourceRect }
+        let recorded = sourceRect?.size ?? display.frame.size
+        let (pixelWidth, pixelHeight) = RecordingSize.fitted(
+            width: Int(recorded.width * scale), height: Int(recorded.height * scale), fullHD: settings.recordFullHD)
         configuration.width = pixelWidth
         configuration.height = pixelHeight
         configuration.showsCursor = true
@@ -1330,6 +1335,7 @@ final class RecordingController {
         isFinalizingRecording = false
         isStartingRecording = false
         isStoppingRecording = false
+        countdown.hide()
         hideBorder()
         webcam.stop()
         isRecording = false

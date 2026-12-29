@@ -167,6 +167,8 @@ final class GraphicalTools: ObservableObject {
         }
     }
     @Published var recordingPaused = false
+    /// How long the class has been going on; nil outside a class.
+    @Published var classMinutes: Int?
     @Published private(set) var countdown: Countdown = .off
 
     enum Countdown { case off, running, paused }
@@ -856,17 +858,34 @@ private struct GraphicalToolsView: View {
         .animation(.easeOut(duration: 0.2), value: tools.activeTools)
     }
 
+    /// In class the closed launcher shows how long the class has been going on;
+    /// it turns red during a recording, like the sign it stands in for.
+    @ViewBuilder private func launcherSign(_ symbol: String) -> some View {
+        let scale = tools.size.scale
+        if let minutes = tools.classMinutes, !tools.expanded {
+            HStack(alignment: .firstTextBaseline, spacing: 0.5) {
+                Text("\(minutes)").font(.system(size: 14 * scale, weight: .semibold, design: .rounded).monospacedDigit())
+                Text(L10n.t("m", "分")).font(.system(size: 9 * scale, weight: .medium))
+            }
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+        } else {
+            Image(systemName: symbol)
+                .font(.system(size: 16 * scale, weight: .semibold))
+                .contentTransition(.symbolEffect(.replace))
+        }
+    }
+
     @ViewBuilder private var launcher: some View {
         let title = tools.expanded
             ? L10n.t("Close Toolbar", "收合工具列")
-            : L10n.t("Open Toolbar", "展開工具列")
+            : tools.classMinutes.map { L10n.t("Open Toolbar · in class for \($0) min", "展開工具列 · 已上課 \($0) 分") }
+                ?? L10n.t("Open Toolbar", "展開工具列")
         let symbol = tools.expanded ? "chevron.down" : (tools.recording ? "record.circle.fill" : "square.grid.2x2")
         let onNames = ToolbarTool.allCases.filter { tools.activeTools.contains($0) }.map(\.title)
         let control = Button { tools.toggleExpanded() } label: {
-            Image(systemName: symbol)
-                .font(.system(size: 16 * tools.size.scale, weight: .semibold))
+            launcherSign(symbol)
                 .foregroundStyle(tools.recording && !tools.expanded ? Color.red : Color.primary)
-                .contentTransition(.symbolEffect(.replace))
                 .frame(width: 36 * tools.size.scale, height: 36 * tools.size.scale)
                 .overlay(alignment: .bottom) {
                     if !tools.expanded { statusDots.offset(y: -3) }
@@ -875,7 +894,9 @@ private struct GraphicalToolsView: View {
         }
         .help(title)
         .accessibilityLabel(title)
-        .accessibilityValue(onNames.isEmpty ? "" : L10n.t("On: ", "開啟中：") + onNames.joined(separator: L10n.t(", ", "、")))
+        .accessibilityValue([tools.classMinutes.map { L10n.t("In class for \($0) min", "已上課 \($0) 分") },
+                             onNames.isEmpty ? nil : L10n.t("On: ", "開啟中：") + onNames.joined(separator: L10n.t(", ", "、"))]
+            .compactMap { $0 }.joined(separator: L10n.t("; ", "；")))
         #if compiler(>=6.2)
         if #available(macOS 26.0, *) {
             control.buttonStyle(.glass).buttonBorderShape(.circle)

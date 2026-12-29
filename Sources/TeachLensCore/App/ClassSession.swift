@@ -9,6 +9,9 @@ import AppKit
 @MainActor
 final class ClassSession: ObservableObject {
     @Published private(set) var inClass = false
+    /// Whole minutes since the class started; nil outside a class.
+    private(set) var minutes: Int? { didSet { if minutes != oldValue { onMinute?(minutes) } } }
+    private var clock: Timer?
 
     private let courseModes: CourseModeController
     private let testCenter: TestCenter
@@ -37,6 +40,8 @@ final class ClassSession: ObservableObject {
 
     /// Called whenever `inClass` changes (menu title, menu-bar icon).
     var onChange: ((Bool) -> Void)?
+    /// Called at the start, every minute and at the end of a class.
+    var onMinute: ((Int?) -> Void)?
     /// Called when the record of the last class appears or goes.
     var onRecordChange: (() -> Void)?
     /// Opens Settings ▸ Check & Test.
@@ -90,6 +95,7 @@ final class ClassSession: ObservableObject {
         courseModes.choose(mode, showToast: false)
         inClass = true
         onChange?(true)
+        startClock()
 
         testCenter.refreshPermissions()
         let missing = Self.missingPermissions(for: mode, in: testCenter.permissions)
@@ -107,6 +113,26 @@ final class ClassSession: ObservableObject {
                 action: GlassToast.Action(title: L10n.t("Fix", "修正")) { [weak self] in self?.openCheck?() }
             )
         }
+    }
+
+    private func startClock() {
+        let start = Date()
+        minutes = 0
+        let clock = Timer(timeInterval: 60, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.minutes = Self.minutes(from: start, to: Date()) }
+        }
+        RunLoop.main.add(clock, forMode: .common)
+        self.clock = clock
+    }
+
+    /// The clock ticks a hair before or after the full minute, so round.
+    /// After a sleep of the Mac the time asleep counts too.
+    static func minutes(from start: Date, to now: Date) -> Int {
+        max(0, Int((now.timeIntervalSince(start) + 1) / 60))
+    }
+
+    static func text(minutes: Int) -> String {
+        L10n.t("\(minutes) min", "\(minutes) 分")
     }
 
     func end() {
@@ -143,6 +169,9 @@ final class ClassSession: ObservableObject {
             courseModes.markCurrent(before.modeID)
         }
         before = nil
+        clock?.invalidate()
+        clock = nil
+        minutes = nil
         inClass = false
         onChange?(false)
         record?.finish()

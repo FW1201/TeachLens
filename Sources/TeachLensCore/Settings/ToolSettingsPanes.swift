@@ -756,6 +756,16 @@ struct RecordToolPane: View {
                     Button { model.openTrimEditor() } label: { Label(L10n.t("Trim…", "剪輯…"), systemImage: "scissors") }
                 }
             }
+            Section(L10n.t("Picture", "畫面")) {
+                Toggle(L10n.t("Count down 3 seconds before recording", "錄影前倒數 3 秒"), isOn: model.binding(\.recordCountdown))
+                Picker(L10n.t("Video size", "影片大小"), selection: model.binding(\.recordFullHD)) {
+                    Text(L10n.t("Original", "原尺寸")).tag(false)
+                    Text("1080p").tag(true)
+                }
+                Text(L10n.t("1080p makes a much smaller file; small text on a large screen is less sharp.",
+                            "1080p 的檔案小很多；大螢幕上的小字會比較不銳利。"))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             Section(L10n.t("Audio", "聲音")) {
                 Toggle(L10n.t("Capture system audio", "錄製系統聲音"), isOn: model.binding(\.recordSystemAudio))
                 Toggle(L10n.t("Capture the microphone", "錄製麥克風"),

@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import SwiftUI
 
 /// Settings ▸ 總覽與測試 / Check & Test: which build this is, whether the
@@ -9,6 +10,25 @@ struct CheckAndTestPane: View {
     @ObservedObject private var center: TestCenter
     @State private var results: [String: String] = [:]
     @State private var copied = false
+    @StateObject private var microphone = MicrophoneCheck()
+    @State private var microphones = Microphones()
+
+    /// Which microphone each feature uses right now.
+    private struct Microphones {
+        /// Nil when recordings leave the microphone out, or none is connected.
+        var recording: AVCaptureDevice?
+        var captions: AVCaptureDevice?
+        var recordsVoice = false
+
+        @MainActor static func current() -> Microphones {
+            let settings = UserDefaultsSettingsStore().load()
+            return Microphones(recording: settings.recordMicrophone ? AudioDevices.microphone(forID: settings.microphoneDeviceID) : nil,
+                               captions: AVCaptureDevice.default(for: .audio), recordsVoice: settings.recordMicrophone)
+        }
+
+        /// The one to listen to: the recording's, or else the captions'.
+        var tested: AVCaptureDevice? { recording ?? captions }
+    }
 
     init(controllers: TeachingControllers) {
         self.controllers = controllers
@@ -65,6 +85,8 @@ struct CheckAndTestPane: View {
                     RelaunchButton()
                 }
             }
+
+            microphoneSection
 
             Section(L10n.t("Try each feature (no shortcut needed)", "逐項測試（不用快捷鍵）")) {
                 testRow("keys", L10n.t("Keystroke display demo", "按鍵顯示示範"),
@@ -168,9 +190,78 @@ struct CheckAndTestPane: View {
         }
         .formStyle(.grouped)
         .scrollContentBackground(.hidden)
-        .onAppear { center.refreshPermissions() }
+        .onAppear {
+            center.refreshPermissions()
+            microphones = .current()
+        }
+        .onDisappear { microphone.stop() }
+        // Closing the window doesn't always make a pane disappear.
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { note in
+            if (note.object as? NSWindow)?.styleMask.contains(.titled) == true { microphone.stop() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: AVCaptureDevice.wasConnectedNotification)
+            .merge(with: NotificationCenter.default.publisher(for: AVCaptureDevice.wasDisconnectedNotification))
+            .receive(on: RunLoop.main)) { _ in
+            microphone.stop()
+            microphones = .current()
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             center.refreshPermissions()
+            microphones = .current()
+        }
+    }
+
+    // MARK: Microphone
+
+    private var microphoneSection: some View {
+        Section(L10n.t("Before class: microphone", "課前檢查：麥克風")) {
+            let none = L10n.t("No microphone connected", "沒有接麥克風")
+            LabeledContent(L10n.t("Recording uses", "錄影使用"),
+                           value: microphones.recordsVoice ? microphones.recording?.localizedName ?? none
+                               : L10n.t("Off — turn it on in Record", "不錄麥克風，可在「錄影」開啟"))
+            LabeledContent(L10n.t("Captions use", "字幕使用"), value: microphones.captions?.localizedName ?? none)
+            HStack(spacing: 12) {
+                SoundBar(value: microphone.bar)
+                Button {
+                    microphone.isListening ? microphone.stop() : listen()
+                } label: {
+                    Label(microphone.isListening ? L10n.t("Stop", "停止") : L10n.t("Try the Microphone", "試試麥克風"),
+                          systemImage: microphone.isListening ? "stop.fill" : "mic")
+                }
+                .disabled(microphones.tested == nil)
+            }
+            Text(microphoneNote).font(.caption).foregroundStyle(microphone.result == .silent ? .orange : .secondary)
+        }
+    }
+
+    private var microphoneNote: String {
+        switch microphone.result {
+        case .listening: return L10n.t("Say something. The bar should move with your voice.", "說句話，音量條應該會跟著動。")
+        case .heard: return L10n.t("Your voice comes in.", "收得到你的聲音。")
+        case .silent:
+            return L10n.t("Nothing heard yet. Check the mute switch, or choose another microphone.",
+                          "還沒聽到聲音。請檢查靜音鍵，或換一支麥克風。")
+        case nil:
+            let name = microphones.tested?.localizedName
+            return name.map { L10n.t("Listens to “\($0)” for up to 30 seconds and saves nothing.", "會聽「\($0)」最多 30 秒，不會存下聲音。") }
+                ?? L10n.t("Connect a microphone first.", "請先接上麥克風。")
+        }
+    }
+
+    private func listen() {
+        microphones = .current()
+        switch AVCaptureDevice.authorizationStatus(for: .audio) {
+        case .authorized:
+            microphone.start(microphones.tested)
+        case .notDetermined:
+            AVCaptureDevice.requestAccess(for: .audio) { @Sendable granted in
+                Task { @MainActor in
+                    center.refreshPermissions()
+                    if granted { microphone.start(Microphones.current().tested) }
+                }
+            }
+        default:
+            if let check = center.permissions.first(where: { $0.id == "mic" }) { center.fix(check) }
         }
     }
 
@@ -212,5 +303,25 @@ struct CheckAndTestPane: View {
         case .missing: return .red
         case .notAsked: return .orange
         }
+    }
+}
+
+/// How loud the microphone is right now.
+private struct SoundBar: View {
+    let value: Double
+
+    var body: some View {
+        GeometryReader { space in
+            ZStack(alignment: .leading) {
+                Capsule().fill(.quaternary)
+                Capsule().fill(value > 0.97 ? Color.orange : .green)
+                    .frame(width: value > 0 ? max(space.size.height, space.size.width * value) : 0)
+            }
+        }
+        .frame(height: 8)
+        .animation(.linear(duration: 0.07), value: value)
+        .accessibilityElement()
+        .accessibilityLabel(L10n.t("Volume", "音量"))
+        .accessibilityValue("\(Int(value * 100))%")
     }
 }

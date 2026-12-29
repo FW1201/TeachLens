@@ -62,6 +62,8 @@ final class TestCenter: ObservableObject {
         case .startPanorama: return L10n.t("Panorama", "長截圖")
         case .toggleRecording(let region): return region ? L10n.t("Record Region", "錄製區域") : L10n.t("Record Screen", "錄製全螢幕")
         case .togglePauseRecording: return L10n.t("Pause Recording", "暫停錄影")
+        case .toggleLiveInk: return L10n.t("Draw on Live Screen", "即時標註")
+        case .toggleClass: return L10n.t("Start/End Class", "開始上課／下課")
         case .toggleBreakTimer: return L10n.t("Break Timer", "休息計時器")
         case .toggleCountdown: return L10n.t("Class Countdown", "課堂倒數")
         case .toggleHideOverlays: return L10n.t("Hide Overlays", "隱藏所有畫面提示")
