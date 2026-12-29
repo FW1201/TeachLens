@@ -43,7 +43,9 @@ private struct PanoramaHUDView: View {
                 ProgressView(value: progress)
                     .frame(width: 120)
                 Button(L10n.t("Cancel", "取消")) { model.cancel() }
+                    .buttonStyle(.bordered)
                     .controlSize(.small)
+                    .teachLensButtons()
             }
         }
         .padding(.horizontal, 16)

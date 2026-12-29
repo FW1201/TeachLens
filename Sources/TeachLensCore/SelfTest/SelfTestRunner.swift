@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 
 enum SelfTestError: Error, CustomStringConvertible {
     case failure(String)
@@ -65,6 +66,8 @@ public enum SelfTestRunner {
         try testDemoTypeScriptCleaningAndTokens()
         try testDemoTypeScriptDecoding()
         try testDemoTypeSegments()
+        try expect(DemoTypeController.isAway(target: 10, front: 20) && !DemoTypeController.isAway(target: 10, front: 10)
+            && !DemoTypeController.isAway(target: nil, front: 10), "Expected Auto Typing to pause only behind another app")
         try testDemoTypeConfiguredFileIgnoresPasteboard()
         try testDemoTypePauseBounds()
         try testDemoTypeUnicodeEncoding()
@@ -98,6 +101,10 @@ public enum SelfTestRunner {
         try testPanoramaFixedHeaderSuppression()
         try testPanoramaFooterDoesNotAttractSmallShift()
         try testPanoramaFixedFooterSuppression()
+        try testSettingsScrollBars()
+        try testWindowChrome()
+        try expect(AppInfo.privacyURL(version: "1.3.0-beta.10").contains("/blob/v1.3.0-beta.10/")
+                   && AppInfo.privacyURL(version: "Development").contains("/blob/main/"), "Expected the privacy page of this version")
         try testPanoramaPaleFooterEdge(bar: 18, edge: 6)
         // A region that just touches a pale scroll bar, and one with all of it.
         try testPanoramaPaleFooterEdge(bar: 0, edge: 4)
@@ -1724,6 +1731,53 @@ public enum SelfTestRunner {
     /// Sticky bottom controls should be locked to the final viewport only. If
     /// earlier frame footers are composited, their toolbar pixels appear as
     /// repeated bands through the document body.
+    /// Every window gets the same see-through backdrop, below its content.
+    private static func testWindowChrome() throws {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 120),
+                              styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.useTeachLensChrome()
+        let content = NSView()
+        content.addSubview(NSButton())
+        WindowBackdrop.install(in: content)
+        let backdrop = content.subviews.first as? WindowBackdrop
+        try expect(window.titlebarAppearsTransparent && window.styleMask.contains(.fullSizeContentView)
+                   && backdrop?.blendingMode == .behindWindow && backdrop?.hitTest(.zero) == nil,
+                   "Expected the shared window backdrop below the content")
+    }
+
+    /// Settings pages show their scroll bar only while scrolling, also after a
+    /// mouse is connected.
+    private static func testSettingsScrollBars() throws {
+        guard SettingsScrollers.showOnlyWhileScrolling else { return }
+        let host = SettingsHostingView(rootView: Form {
+            ForEach(0..<60, id: \.self) { Text(verbatim: "Row \($0)") }
+        }.formStyle(.grouped).frame(width: 400, height: 300))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 300),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        func scrollViews(_ view: NSView) -> [NSScrollView] {
+            ((view as? NSScrollView).map { [$0] } ?? []) + view.subviews.flatMap(scrollViews)
+        }
+        let found = scrollViews(host)
+        try expect(!found.isEmpty && found.allSatisfy { $0.scrollerStyle == .overlay },
+                   "Expected settings scroll bars to hide, styles \(found.map(\.scrollerStyle.rawValue))")
+        found.forEach { $0.scrollerStyle = .legacy }
+        NotificationCenter.default.post(name: NSScroller.preferredScrollerStyleDidChangeNotification, object: nil)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        try expect(found.allSatisfy { $0.scrollerStyle == .overlay },
+                   "Expected settings scroll bars to hide after a mouse was connected")
+        // Resizing lays the page out again.
+        window.setContentSize(NSSize(width: 400, height: 260))
+        host.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        try expect(scrollViews(host).allSatisfy { $0.scrollerStyle == .overlay },
+                   "Expected settings scroll bars to stay hidden after resizing")
+    }
+
     /// A light grey bar with a fainter edge above it, as at the bottom of many
     /// windows: the edge must not stay behind as a line at every seam.
     private static func testPanoramaPaleFooterEdge(bar: Int, edge: Int) throws {

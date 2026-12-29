@@ -33,6 +33,12 @@ public enum AppInfo {
     public static var forkCredit: String { L10n.t("Fork by 數位敘事力期刊", "Fork 開發：數位敘事力期刊") }
     public static let forkURL = "https://www.facebook.com/Journal.of.Digital.Narrative"
     public static let repositoryURL = "https://github.com/FW1201/TeachLens"
+    /// The privacy page as it was for this version.
+    public static var privacyURL: String { privacyURL(version: version) }
+    static func privacyURL(version: String) -> String {
+        let place = version.first?.isNumber == true ? "v\(version)" : "main"
+        return "\(repositoryURL)/blob/\(place)/docs/PRIVACY.md"
+    }
 
     static func resolveVersion(from infoDictionary: [String: Any]?) -> String {
         // The full label, including a pre-release tag such as "1.3.0-beta.1".

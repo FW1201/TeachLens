@@ -293,8 +293,7 @@ final class WhiteboardCanvasView: NSView, NSTextFieldDelegate {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        NSColor.underPageBackgroundColor.setFill()
-        dirtyRect.fill()
+        // Around the page the window's backdrop shows through.
         guard let model, let context = NSGraphicsContext.current?.cgContext else { return }
         let rect = pageRect
         let backing = window?.backingScaleFactor ?? 2
@@ -616,6 +615,7 @@ struct WhiteboardView: View {
             .padding(.horizontal, 16)
         }
         .frame(minWidth: 760, minHeight: 520)
+        .windowBackdrop()
     }
 
     // MARK: Tool bar
@@ -726,15 +726,7 @@ struct WhiteboardView: View {
             model.color = color
             if !model.tool.usesColor { model.tool = .pen }
         } label: {
-            Circle()
-                .fill(Color(cgColor: color.cgColor))
-                .overlay(Circle().strokeBorder(Color.primary.opacity(0.25), lineWidth: 1))
-                .frame(width: 18, height: 18)
-                .padding(3)
-                .overlay(Circle().strokeBorder(Color.accentColor, lineWidth: selected ? 2 : 0))
-                .scaleEffect(selected ? 1.08 : 1)
-                .animation(.easeOut(duration: 0.15), value: selected)
-                .contentShape(Circle())
+            ChromeSwatch(color: Color(cgColor: color.cgColor), isOn: selected)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(color.title)
@@ -751,10 +743,7 @@ struct WhiteboardView: View {
                 }
             }
         } label: {
-            Circle()
-                .fill(Color.primary)
-                .frame(width: 4 + model.width, height: 4 + model.width)
-                .frame(width: 18, height: 18)
+            ChromeWidthDot(step: WhiteboardModel.widths.firstIndex(of: model.width) ?? 1)
         }
         .chromeIconMenu()
         .help(L10n.t("Line width and text size", "線條粗細與文字大小"))
@@ -1026,8 +1015,7 @@ final class WhiteboardController: NSObject, NSWindowDelegate {
                 defer: false
             )
             window.title = L10n.t("TeachLens Whiteboard", "TeachLens 白板")
-            window.titlebarAppearsTransparent = true
-            window.backgroundColor = .underPageBackgroundColor
+            window.useTeachLensChrome()
             window.contentView = FirstClickHostingView(rootView: view)
             window.isReleasedWhenClosed = false
             window.collectionBehavior = [.fullScreenPrimary]

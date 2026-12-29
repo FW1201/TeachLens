@@ -264,6 +264,15 @@ struct KeystrokeComboView: View {
     }
 }
 
+/// Every key in a shortcut gets the same translucent cap.
+private struct KeyCapBackground: View {
+    var body: some View {
+        Capsule()
+            .fill(Color.white.opacity(0.16))
+            .overlay(Capsule().strokeBorder(Color.white.opacity(0.28), lineWidth: 1))
+    }
+}
+
 struct KeystrokePillView: View {
     let group: KeystrokeDisplayGroup
     let scale: CGFloat
@@ -287,7 +296,7 @@ struct KeystrokePillView: View {
                     .foregroundStyle(.white)
                     .padding(.horizontal, 14 * s)
                     .frame(minWidth: 46 * s, minHeight: 46 * s)
-                    .background(Capsule().fill(Color.white.opacity(0.14)))
+                    .background(KeyCapBackground())
             }
             ForEach(group.chips) { chip in
                 HStack(spacing: 6 * s) {
@@ -298,10 +307,10 @@ struct KeystrokePillView: View {
                     Text(chip.text)
                         .font(.system(size: (chip.isWord ? 16 : 23) * s, weight: .semibold, design: .rounded))
                 }
-                .foregroundStyle(Color(red: 0.08, green: 0.09, blue: 0.11))
+                .foregroundStyle(.white)
                 .padding(.horizontal, 15 * s)
                 .frame(minWidth: 46 * s, minHeight: 46 * s)
-                .background(Capsule().fill(Color.white))
+                .background(KeyCapBackground())
             }
             if group.count > 1 {
                 Text("×\(group.count)")

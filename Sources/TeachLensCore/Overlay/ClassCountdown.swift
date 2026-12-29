@@ -295,7 +295,7 @@ private final class CountdownModel: ObservableObject {
 }
 
 private struct CountdownView: View {
-    static func size(scale: CGFloat) -> NSSize { NSSize(width: 268 * scale, height: 84 * scale) }
+    static func size(scale: CGFloat) -> NSSize { NSSize(width: 292 * scale, height: 90 * scale) }
 
     @ObservedObject var model: CountdownModel
     @State private var hovering = false
@@ -314,14 +314,14 @@ private struct CountdownView: View {
                 .frame(width: 22 * scale)
             VStack(alignment: .leading, spacing: 0) {
                 Text(model.finished ? L10n.t("Time's up", "時間到") : CountdownLength.text(model.remaining))
-                    .font(.system(size: (model.finished ? 22 : 28) * scale, weight: .bold, design: .rounded))
+                    .font(.system(size: (model.finished ? 26 : 36) * scale, weight: .bold, design: .rounded))
                     .monospacedDigit()
                     .contentTransition(.numericText(countsDown: true))
                     .foregroundStyle(timeColor)
                     .lineLimit(1)
                     .minimumScaleFactor(0.6)
                 Text(model.paused ? L10n.t("Paused", "已暫停") : L10n.t("Class countdown", "課堂倒數"))
-                    .font(.system(size: 10 * scale, weight: .medium))
+                    .font(.system(size: 11 * scale, weight: .medium))
                     .foregroundStyle(.secondary)
             }
             Spacer(minLength: 0)
@@ -332,8 +332,8 @@ private struct CountdownView: View {
         }
         .padding(.leading, 14 * scale)
         .padding(.trailing, 8 * scale)
-        .padding(.vertical, 10 * scale)
-        .chromeSurface(RoundedRectangle(cornerRadius: 22 * scale, style: .continuous))
+        .padding(.vertical, 8 * scale)
+        .chromeSurface(RoundedRectangle(cornerRadius: TeachLensChrome.panelCorner * scale, style: .continuous))
         .contentShape(Rectangle())
         .gesture(DragGesture(minimumDistance: 4)
             .onChanged { _ in ClassCountdown.shared.drag() }

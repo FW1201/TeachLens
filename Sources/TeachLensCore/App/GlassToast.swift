@@ -216,6 +216,7 @@ struct GlassToastView: View {
                 Button(actionTitle) { model.action() }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
+                    .teachLensButtons()
             }
         }
         .padding(.horizontal, 16)

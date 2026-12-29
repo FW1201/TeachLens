@@ -29,9 +29,9 @@ final class OnboardingController: NSObject, NSWindowDelegate {
                 self?.finish()
             }
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 470),
-                                  styleMask: [.titled, .closable, .fullSizeContentView],
+                                  styleMask: [.titled, .closable],
                                   backing: .buffered, defer: false)
-            window.titlebarAppearsTransparent = true
+            window.useTeachLensChrome()
             window.titleVisibility = .hidden
             window.isMovableByWindowBackground = true
             window.isReleasedWhenClosed = false
@@ -95,6 +95,8 @@ private struct OnboardingView: View {
             footer
         }
         .frame(width: 560, height: 470)
+        .teachLensButtons()
+        .windowBackdrop()
         .onAppear { platform = teaching.keystrokes.settings.primaryPlatform }
         // Back from System Settings.
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
@@ -195,11 +197,11 @@ private struct OnboardingView: View {
                     .background(Capsule().fill(Color.primary.opacity(0.08)))
             }
             .frame(width: 190, height: 150)
-            .chromeSurface(RoundedRectangle(cornerRadius: 18, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
+            .chromeSurface(RoundedRectangle(cornerRadius: TeachLensChrome.cardCorner, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: TeachLensChrome.cardCorner, style: .continuous)
                 .strokeBorder(Color.accentColor, lineWidth: selected ? 2.5 : 0))
             .scaleEffect(selected ? 1.02 : 1)
-            .contentShape(RoundedRectangle(cornerRadius: 18))
+            .contentShape(RoundedRectangle(cornerRadius: TeachLensChrome.cardCorner))
         }
         .buttonStyle(.plain)
         .accessibilityLabel(value.title)
@@ -234,7 +236,7 @@ private struct OnboardingView: View {
                     .padding(.horizontal, 14)
                 }
             }
-            .chromeSurface(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .chromeSurface(RoundedRectangle(cornerRadius: TeachLensChrome.cardCorner, style: .continuous))
             HStack {
                 Text(L10n.t("Screen Recording and Input Monitoring take effect after reopening TeachLens.",
                             "螢幕錄製與輸入監控開啟後，需重新打開 TeachLens 才會生效。"))

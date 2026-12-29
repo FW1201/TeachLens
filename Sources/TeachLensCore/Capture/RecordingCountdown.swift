@@ -92,7 +92,7 @@ private struct RecordingCountdownView: View {
                 .font(.system(size: 13)).foregroundStyle(.secondary)
         }
         .padding(.horizontal, 30).padding(.top, 14).padding(.bottom, 20)
-        .chromeSurface(RoundedRectangle(cornerRadius: 28, style: .continuous))
+        .chromeSurface(RoundedRectangle(cornerRadius: TeachLensChrome.panelCorner, style: .continuous))
         .padding(12)
         .fixedSize()
         .accessibilityElement(children: .ignore)

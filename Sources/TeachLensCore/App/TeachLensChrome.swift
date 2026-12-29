@@ -9,6 +9,9 @@ enum TeachLensChrome {
     static let iconWidth: CGFloat = 30
     static let iconHeight: CGFloat = 28
     static let iconCorner: CGFloat = 8
+    /// Corners of floating panels, and of cards inside a window.
+    static let panelCorner: CGFloat = 22
+    static let cardCorner: CGFloat = 16
 
     static var liquidGlassAvailable: Bool {
         #if compiler(>=6.2)
@@ -63,6 +66,8 @@ private struct ChromeIconBody<Label: View>: View {
     var body: some View {
         let corner = TeachLensChrome.iconCorner * scale
         label
+            // "Aa" and not the word macOS puts in its place in Chinese.
+            .environment(\.locale, Locale(identifier: "en"))
             .font(.system(size: 14 * scale, weight: .medium))
             .foregroundStyle(isOn ? tint : Color.primary)
             .frame(width: TeachLensChrome.iconWidth * scale, height: TeachLensChrome.iconHeight * scale)
@@ -97,7 +102,7 @@ extension View {
     func darkGlass<S: Shape>(_ shape: S) -> some View {
         #if compiler(>=6.2)
         if #available(macOS 26.0, *) {
-            background(shape.fill(Color.black.opacity(0.5)))
+            background(shape.fill(Color.black.opacity(0.58)))
                 .glassEffect(.regular, in: shape)
                 .environment(\.colorScheme, .dark)
         } else {
@@ -146,6 +151,103 @@ private struct ChromeSurface<S: Shape>: ViewModifier {
         #else
         content.background(.regularMaterial, in: shape)
         #endif
+    }
+}
+
+/// The translucent backdrop behind every TeachLens window (Settings, whiteboard,
+/// welcome guide, video editor), so the windows match the floating glass.
+/// macOS makes it opaque when "Reduce transparency" is on.
+final class WindowBackdrop: NSVisualEffectView {
+    init() {
+        super.init(frame: .zero)
+        material = .underWindowBackground
+        blendingMode = .behindWindow
+        state = .active
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    /// Clicks go to the window, as they would on a plain background.
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    /// Puts the backdrop under `view`'s other subviews.
+    static func install(in view: NSView) {
+        let backdrop = WindowBackdrop()
+        backdrop.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(backdrop, positioned: .below, relativeTo: nil)
+        NSLayoutConstraint.activate([
+            backdrop.topAnchor.constraint(equalTo: view.topAnchor),
+            backdrop.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            backdrop.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            backdrop.trailingAnchor.constraint(equalTo: view.trailingAnchor)
+        ])
+    }
+}
+
+private struct WindowBackdropView: NSViewRepresentable {
+    func makeNSView(context: Context) -> WindowBackdrop { WindowBackdrop() }
+    func updateNSView(_ view: WindowBackdrop, context: Context) {}
+}
+
+extension NSWindow {
+    /// Lets the backdrop run up behind the title bar.
+    func useTeachLensChrome() {
+        styleMask.insert(.fullSizeContentView)
+        titlebarAppearsTransparent = true
+        titlebarSeparatorStyle = .none
+    }
+}
+
+extension NSButton {
+    /// A push button with the same rounded ends as the SwiftUI ones.
+    func useTeachLensShape() {
+        bezelStyle = .rounded
+        #if compiler(>=6.2)
+        if #available(macOS 26.0, *) { borderShape = .capsule }
+        #endif
+    }
+}
+
+extension View {
+    func windowBackdrop() -> some View {
+        background(WindowBackdropView().ignoresSafeArea())
+    }
+
+    /// Text buttons have round ends everywhere, like the glass bars.
+    func teachLensButtons() -> some View {
+        buttonBorderShape(.capsule)
+    }
+}
+
+/// A color to pick, the same in the whiteboard bar and the pen palette.
+struct ChromeSwatch: View {
+    let color: Color
+    let isOn: Bool
+
+    var body: some View {
+        Circle()
+            .fill(color)
+            .overlay(Circle().strokeBorder(Color.primary.opacity(0.25), lineWidth: 1))
+            .padding(isOn ? 3.5 : 1)
+            .overlay { if isOn { Circle().strokeBorder(Color.accentColor, lineWidth: 2) } }
+            .frame(width: 20, height: 20)
+            .contentShape(Circle())
+            .animation(.easeOut(duration: 0.15), value: isOn)
+    }
+}
+
+/// A line width to pick, `step` 0 (fine) to 3 (extra bold).
+struct ChromeWidthDot: View {
+    let step: Int
+
+    var body: some View {
+        Image(systemName: "circle.fill")
+            .font(.system(size: 5 + CGFloat(step) * 3))
+            .foregroundStyle(Color.primary)
+            .frame(width: 20, height: 20)
+            .contentShape(Circle())
     }
 }
 
