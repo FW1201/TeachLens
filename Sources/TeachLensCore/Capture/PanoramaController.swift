@@ -180,6 +180,7 @@ final class PanoramaController {
             var holder: NSWindow? = window
             var cursorLease: CrosshairCursorLease?
             view.onComplete = { rect in
+                if let holder { EscapeKey.shared.uncover(holder) }
                 holder?.orderOut(nil)
                 holder = nil
                 cursorLease?.invalidate()
@@ -192,6 +193,7 @@ final class PanoramaController {
             window.makeKeyAndOrderFront(nil)
             FocusReturn.takeFocus()
             window.makeFirstResponder(view)
+            EscapeKey.shared.cover(window) { [weak view] in view?.onComplete?(nil) }
             cursorLease = CrosshairCursorLease(window: window)
             cursorLease?.activate()
         }

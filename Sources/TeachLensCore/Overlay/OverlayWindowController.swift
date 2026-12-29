@@ -71,6 +71,7 @@ final class OverlayWindowController {
         // would stay visible until the first click or mouse move.
         FocusReturn.takeFocus()
         window.makeFirstResponder(canvasView)
+        EscapeKey.shared.cover(window) { [weak canvasView] in canvasView?.escape() }
         self.canvasView = canvasView
         self.window = window
         self.viewportController = viewportController
@@ -194,6 +195,7 @@ final class OverlayWindowController {
 
     func prepareForPresentedWindow() {
         guard let window else { return }
+        EscapeKey.shared.uncover(window)
         canvasView?.onToolsChange = nil
         palette.hide()
         canvasView?.prepareForClose()
@@ -207,6 +209,7 @@ final class OverlayWindowController {
 
         guard let window else { return }
 
+        EscapeKey.shared.uncover(window)
         canvasView?.onToolsChange = nil
         palette.hide()
         canvasView?.prepareForClose()

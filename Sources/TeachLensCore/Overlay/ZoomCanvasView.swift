@@ -544,10 +544,15 @@ final class ZoomCanvasView: NSView {
         needsDisplay = true
     }
 
+    /// What Esc does here, also when another app has the keyboard.
+    func escape() {
+        if isSelectingRegion { cancelRegionSnip() } else { stepBack() }
+    }
+
     override func keyDown(with event: NSEvent) {
         if isSelectingRegion {
             if event.keyCode == 53 {
-                cancelRegionSnip()
+                escape()
             } else if event.keyCode == 36 || event.keyCode == 76, regionAnchor == nil {
                 // Return takes everything in view.
                 regionRect = bounds
@@ -573,7 +578,7 @@ final class ZoomCanvasView: NSView {
         }
         switch event.keyCode {
         case 53:
-            stepBack()
+            escape()
         case 48:
             // Swallow Tab so it never beeps; the ellipse gesture reads the live
             // Tab key state at stroke start instead.

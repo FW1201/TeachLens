@@ -1,5 +1,5 @@
+import AppKit
 import Carbon.HIToolbox
-import Foundation
 
 /// Lets Esc close something that must not take the keyboard from the app
 /// beneath: the open toolbar, or the laser pointer on the live screen. Esc is
@@ -22,6 +22,47 @@ final class EscapeKey {
             owners.removeAll { $0.id == ObjectIdentifier(owner) }
         }
         func callLast() { owners.last?.action() }
+    }
+
+    /// Windows over the whole screen, and how Esc closes them.
+    private var covers: [(window: NSWindow, action: () -> Void)] = []
+    private var watching = false
+
+    /// Keeps Esc working for a window that covers the screen. Should the
+    /// keyboard go to another app meanwhile (⌘Tab, an app that comes forward),
+    /// the teacher would otherwise be stuck behind it: the picture hides that
+    /// app, the menu bar and the toolbar.
+    func cover(_ window: NSWindow, _ action: @escaping () -> Void) {
+        covers.removeAll { $0.window === window }
+        covers.append((window, action))
+        guard !watching else { return }
+        watching = true
+        for (name, away) in [(NSApplication.didResignActiveNotification, true), (NSApplication.didBecomeActiveNotification, false)] {
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated { EscapeKey.shared.keyboardMoved(away: away) }
+            }
+        }
+    }
+
+    func uncover(_ window: NSWindow) {
+        covers.removeAll { $0.window === window }
+        release(window)
+    }
+
+    private func keyboardMoved(away: Bool) {
+        for cover in covers {
+            if away, Self.isStuck(clicksPassThrough: cover.window.ignoresMouseEvents, screens: NSScreen.screens.count) {
+                take(for: cover.window, cover.action)
+            } else {
+                release(cover.window)
+            }
+        }
+    }
+
+    /// Live zoom lets clicks and keys through to the app beneath, and on a
+    /// second screen the teacher may be working in an app that needs Esc.
+    nonisolated static func isStuck(clicksPassThrough: Bool, screens: Int) -> Bool {
+        !clicksPassThrough && screens < 2
     }
 
     private var waiting = Waiting()

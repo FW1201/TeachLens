@@ -63,7 +63,8 @@ private final class RecordingEngine: @unchecked Sendable {
         writer = try AVAssetWriter(outputURL: url, fileType: .mov)
         // Writes the movie in pieces, so that after a crash everything but the
         // last few seconds can still be played.
-        writer.movieFragmentInterval = CMTime(value: 10, timescale: 1)
+        writer.initialMovieFragmentInterval = CMTime(value: 2, timescale: 1)
+        writer.movieFragmentInterval = CMTime(value: 5, timescale: 1)
 
         videoSettings = [
             AVVideoCodecKey: AVVideoCodecType.h264,

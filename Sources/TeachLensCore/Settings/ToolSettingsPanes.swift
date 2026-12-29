@@ -534,7 +534,7 @@ struct DrawToolPane: View {
             Section(L10n.t("While drawing", "畫筆操作")) {
                 tip("lineweight", L10n.t("Pen width", "筆寬"), L10n.t("Mouse wheel, [ and ], or Shift+↑/↓", "滑鼠滾輪、[ ]，或 Shift+↑／↓"))
                 tip("paintpalette", L10n.t("Colors", "顏色"), L10n.t("R G B O Y P W K", "R G B O Y P W K：紅綠藍橘黃粉白黑"))
-                tip("highlighter", L10n.t("Highlighter", "螢光筆"), L10n.t("Shift + a colour key", "Shift＋顏色鍵"))
+                tip("highlighter", L10n.t("Highlighter", "螢光筆"), L10n.t("Shift + a color key", "Shift＋顏色鍵"))
                 tip("square.on.circle", L10n.t("Shapes", "圖形"),
                     L10n.t("Shift: line · Control: box · Tab: ellipse · Shift+Control: arrow",
                            "Shift 直線 · Control 矩形 · Tab 橢圓 · Shift+Control 箭頭"))

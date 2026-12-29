@@ -421,6 +421,7 @@ final class SnipController {
         window.makeKeyAndOrderFront(nil)
         FocusReturn.takeFocus()
         window.makeFirstResponder(view)
+        EscapeKey.shared.cover(window) { [weak view] in view?.onComplete?(nil) }
         view.highlightWindowUnderPointer()
         let cursorLease = CrosshairCursorLease(window: window)
         cursorLease.activate()
@@ -523,7 +524,10 @@ final class SnipController {
     private func closeWindow() {
         cursorLease?.invalidate()
         cursorLease = nil
-        if window != nil { FocusReturn.giveBack() }
+        if let window {
+            EscapeKey.shared.uncover(window)
+            FocusReturn.giveBack()
+        }
         window?.orderOut(nil)
         window = nil
         selectionView = nil

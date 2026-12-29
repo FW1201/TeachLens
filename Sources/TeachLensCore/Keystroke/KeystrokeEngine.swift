@@ -67,6 +67,8 @@ struct KeystrokeEngineConfig: Equatable, Sendable {
     /// Keys the teacher added as custom shortcuts; they start a visible
     /// combination whatever the filter says.
     var extraKeys: Set<String> = []
+    /// Custom shortcuts of ⇧ and a letter, which would otherwise count as typing.
+    var shiftShortcuts: Set<Set<String>> = []
 }
 
 struct KeystrokeEngine: Sendable {
@@ -242,7 +244,8 @@ struct KeystrokeEngine: Sendable {
             let modifiers = pressedKeys.filter { KeyName.modifiers.contains($0) }
             if modifiers.isEmpty { return true }
             let onlyShift = modifiers.allSatisfy { $0 == KeyName.shiftLeft || $0 == KeyName.shiftRight }
-            return onlyShift && KeyDisplayMap.typesText(name)
+            guard onlyShift, KeyDisplayMap.typesText(name) else { return false }
+            return !config.shiftShortcuts.contains([KeyName.shiftLeft, CustomShortcut.normalized(name)])
         case .custom:
             return !pressedKeys.contains { config.allowedKeys.contains($0) }
         }

@@ -42,6 +42,9 @@ enum InputMathSelfTests {
         waiting.callLast()
         try expect(closed == ["toolbar", "laser", "laser again"] && waiting.isEmpty,
                    "Esc should close what opened last, once each: \(closed)")
+        try expect(EscapeKey.isStuck(clicksPassThrough: false, screens: 1), "Esc must close a frozen screen that lost the keyboard")
+        try expect(!EscapeKey.isStuck(clicksPassThrough: true, screens: 1) && !EscapeKey.isStuck(clicksPassThrough: false, screens: 2),
+                   "Esc belongs to the app in use during live zoom, or on a second screen")
     }
 
     private static func testScrollSteps() throws {

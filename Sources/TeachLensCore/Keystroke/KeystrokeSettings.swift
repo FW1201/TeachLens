@@ -178,7 +178,8 @@ struct KeystrokeSettings: Codable, Equatable, Sendable {
             showMouseEvents: showMouseEvents,
             lingerDuration: max(0.5, lingerSeconds),
             dragThreshold: dragThreshold,
-            extraKeys: customShortcuts.reduce(into: Set<String>()) { $0.formUnion($1.leadingKeys) }
+            extraKeys: customShortcuts.reduce(into: Set<String>()) { $0.formUnion($1.leadingKeys) },
+            shiftShortcuts: Set(customShortcuts.map(\.keySet).filter { $0.count == 2 && $0.contains(KeyName.shiftLeft) })
         )
     }
 

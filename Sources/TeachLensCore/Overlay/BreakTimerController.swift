@@ -152,6 +152,7 @@ final class BreakTimerController {
         FocusReturn.takeFocus()
         window.makeKey()
         window.makeFirstResponder(timerView)
+        EscapeKey.shared.cover(window) { [weak self] in self?.close() }
 
         self.window = window
         self.timerView = timerView
@@ -169,6 +170,7 @@ final class BreakTimerController {
         idleSleepAssertion.end()
         guard let window else { return }
 
+        EscapeKey.shared.uncover(window)
         window.orderOut(nil)
         self.window = nil
         timerView = nil

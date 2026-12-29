@@ -51,9 +51,12 @@ final class QRCodeWindow {
                               width: size.width, height: size.height), display: true)
         panel.makeKeyAndOrderFront(nil)
         self.panel = panel
+        // Also after a click elsewhere, or a screenshot of the code.
+        EscapeKey.shared.take(for: self) { [weak self] in self?.close() }
     }
 
     func close() {
+        EscapeKey.shared.release(self)
         panel?.orderOut(nil)
         panel = nil
     }

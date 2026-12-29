@@ -509,10 +509,9 @@ final class DemoTypeController {
         for units in Self.unicodeEventUnits(for: string) {
             units.withUnsafeBufferPointer { buffer in
                 guard let baseAddress = buffer.baseAddress else { return }
-                let source = CGEventSource(stateID: .combinedSessionState)
-                let down = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true)
+                let down = Self.plainKey(0, down: true)
                 down?.keyboardSetUnicodeString(stringLength: buffer.count, unicodeString: baseAddress)
-                let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false)
+                let up = Self.plainKey(0, down: false)
                 up?.keyboardSetUnicodeString(stringLength: buffer.count, unicodeString: baseAddress)
                 markInjected(down)
                 markInjected(up)
@@ -526,10 +525,17 @@ final class DemoTypeController {
         string.unicodeScalars.map { Array(String($0).utf16) }
     }
 
+    /// A key without modifiers. A new event starts with the ones macOS believes
+    /// are down, such as the ⌘ of the last paste, and would be a shortcut.
+    static func plainKey(_ keyCode: CGKeyCode, down: Bool, source: CGEventSource? = CGEventSource(stateID: .combinedSessionState)) -> CGEvent? {
+        let event = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: down)
+        event?.flags = []
+        return event
+    }
+
     private func postKey(_ keyCode: CGKeyCode) {
-        let source = CGEventSource(stateID: .combinedSessionState)
-        let down = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: true)
-        let up = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: false)
+        let down = Self.plainKey(keyCode, down: true)
+        let up = Self.plainKey(keyCode, down: false)
         markInjected(down)
         markInjected(up)
         down?.post(tap: .cghidEventTap)
@@ -556,10 +562,12 @@ final class DemoTypeController {
         down?.flags = .maskCommand
         let up = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: false)
         up?.flags = .maskCommand
-        markInjected(down)
-        markInjected(up)
-        down?.post(tap: .cghidEventTap)
-        up?.post(tap: .cghidEventTap)
+        // Lets go of ⌘, or macOS would go on counting it as held.
+        let release = Self.plainKey(CGKeyCode(kVK_Command), down: false)
+        for event in [down, up, release] {
+            markInjected(event)
+            event?.post(tap: .cghidEventTap)
+        }
     }
 
     private func markInjected(_ event: CGEvent?) {

@@ -191,7 +191,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTableViewDat
     static func displayTitle(for id: String) -> String {
         switch id {
         case "Check": return L10n.t("Check & Test", "總覽與測試")
-        case "KeysCursor": return L10n.t("Keystrokes & Pointer", "按鍵與游標")
+        case "KeysCursor": return L10n.t("Keys & Pointer", "按鍵與游標")
         case "BoardTimer": return L10n.t("Whiteboard & Timer", "白板與計時")
         case "ZoomDraw": return L10n.t("Zoom & Annotate", "放大與標註")
         case "Capture": return L10n.t("Capture", "擷取")

@@ -404,6 +404,16 @@ enum KeystrokeSelfTests {
         plain.keyDown("KeyH", at: 0)
         try expect(plain.groups.isEmpty, "Other plain keys stay hidden")
 
+        // ⇧F is typing, unless the teacher added it.
+        settings.customShortcuts.append(CustomShortcut(keys: [KeyName.shiftLeft, "KeyF"], label: "筆刷大小"))
+        for (key, shown) in [("KeyF", true), ("KeyG", false)] {
+            var shifted = KeystrokeEngine(config: settings.engineConfig)
+            shifted.keyDown(KeyName.shiftRight, at: 0)
+            shifted.keyDown(key, at: 0.1)
+            try expect(names(shifted.groups.last).contains(key) == shown, "⇧ and \(key): got \(names(shifted.groups.last))")
+        }
+        settings.customShortcuts.removeLast()
+
         // Caption and Windows override; right Command counts as Command.
         let group = KeystrokeGroup(keys: [
             KeystrokeKey(name: KeyName.metaRight, at: 0),

@@ -145,7 +145,7 @@ struct CourseModeSettingsPane: View {
                     Button { controller.exportModes() } label: { Label(L10n.t("Export…", "匯出…"), systemImage: "square.and.arrow.up") }
                         .disabled(!hasCustomModes)
                     Spacer()
-                    Button(role: .destructive) { controller.removeCustomModes() } label: { Label(L10n.t("Remove custom…", "移除自訂…"), systemImage: "trash") }
+                    Button(role: .destructive) { controller.removeCustomModes() } label: { Label(L10n.t("Remove…", "移除自訂…"), systemImage: "trash") }
                         .disabled(!hasCustomModes)
                 }
                 Text(L10n.t("Restoring a mode at launch never turns on the microphone or the break timer.",

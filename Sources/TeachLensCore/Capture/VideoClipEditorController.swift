@@ -189,12 +189,12 @@ final class VideoClipEditorController: NSObject, NSWindowDelegate, VideoTimeline
         positionLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)
         positionLabel.textColor = .secondaryLabelColor
 
-        let hint = NSTextField(labelWithString: L10n.t("Right-drag or Shift-drag above to mark a part to delete",
-                                                       "在上方按右鍵（或 Shift）拖曳，可選取要刪的片段"))
+        let hint = NSTextField(labelWithString: L10n.t("Shift-drag marks a cut", "⇧ 拖曳可選取要刪的片段"))
         hint.font = NSFont.systemFont(ofSize: 11)
         hint.textColor = .secondaryLabelColor
         hint.lineBreakMode = .byTruncatingTail
-        hint.toolTip = hint.stringValue
+        hint.toolTip = L10n.t("Right-drag or Shift-drag above to mark a part to delete",
+                              "在上方按右鍵（或 Shift）拖曳，可選取要刪的片段")
         hint.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         let skipStart = transportButton("backward.end.fill", L10n.t("To the start", "回到開頭"), #selector(skipStart))

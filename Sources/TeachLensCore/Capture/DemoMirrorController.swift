@@ -253,6 +253,7 @@ final class DemoMirrorController {
         window.makeKeyAndOrderFront(nil)
         FocusReturn.takeFocus()
         window.makeFirstResponder(view)
+        EscapeKey.shared.cover(window) { [weak view] in view?.onComplete?(nil) }
         let lease = CrosshairCursorLease(window: window)
         lease.activate()
         cursorLease = lease
@@ -262,6 +263,7 @@ final class DemoMirrorController {
     private func finishRegionSelection(_ rect: CGRect?, source: DisplayDescriptor, target: DisplayDescriptor) {
         cursorLease?.invalidate()
         cursorLease = nil
+        if let selectionWindow { EscapeKey.shared.uncover(selectionWindow) }
         selectionWindow?.orderOut(nil)
         selectionWindow = nil
         isSelecting = false

@@ -750,6 +750,12 @@ public enum SelfTestRunner {
         try expect(eventUnits.count == 25, "Expected one DemoType event per Unicode scalar")
         try expect(eventUnits.allSatisfy { $0.count <= 2 }, "Expected every DemoType event to remain below the CoreGraphics UTF-16 limit")
         try expect(eventUnits.flatMap { $0 } == Array(longGrapheme.utf16), "Expected scalar-sized DemoType events to preserve the complete grapheme")
+        // A paste must not turn the text after it into ⌘ shortcuts.
+        let held = CGEventSource(stateID: .privateState)
+        let paste = CGEvent(keyboardEventSource: held, virtualKey: 9, keyDown: true)
+        paste?.flags = .maskCommand
+        let typed = DemoTypeController.plainKey(0, down: true, source: held)
+        try expect(typed != nil && typed?.flags.contains(.maskCommand) == false, "Expected DemoType text to be typed without modifiers")
     }
 
     private static func testDemoTypeTypingDelayRange() throws {
