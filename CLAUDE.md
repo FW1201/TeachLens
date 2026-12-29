@@ -18,6 +18,8 @@ Read [`AGENTS.md`](AGENTS.md) first: build commands, code map and conventions.
   `release.yml` are drafts that stay off. What is left before 1.3.0:
   `docs/plans/2026-12-30-release-readiness.md`. All windows share one backdrop (`WindowBackdrop`),
   capsule buttons and `ChromeSwatch`/`ChromeWidthDot`; use them for new UI.
+- 2026-12-30, after the release: a code review of every feature, not released (see the end of the test
+  report). Glass panels carry a thin base layer (`glassBase`); the whiteboard pen draws in `model.ink`.
 - beta.9 (never released) contains the repair round (beta.6 to beta.8, never
   released separately) and the owner-approved list A1–A12, B1–B7, C1–C5: safe recordings with
   pause, capture card and history, text and QR recognition, saved texts, whiteboard paste, pen

@@ -170,8 +170,10 @@ extension WhiteboardPage {
         } ?? strokes.lastIndex { $0.insideRect?.contains(point) == true }
     }
 
-    /// The chosen colour, unless it would vanish on this background.
+    /// The chosen colour, unless it would vanish on this background. On a
+    /// picture both black and white have their use.
     func readable(_ color: WhiteboardColor) -> WhiteboardColor {
+        guard imagePNG == nil else { return color }
         let black = WhiteboardColor.palette[0], white = WhiteboardColor.palette[WhiteboardColor.palette.count - 1]
         if background == .black { return color == black ? white : color }
         return color == white ? black : color

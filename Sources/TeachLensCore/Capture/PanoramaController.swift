@@ -311,7 +311,7 @@ final class PanoramaController {
     private func captureText(frameCount: Int) -> String {
         let shortcut = settingsStore.load()
         let keys = HotkeyConflicts.displayString(keyCode: shortcut.panoramaHotKeyCode, modifiers: shortcut.panoramaHotKeyModifiers)
-        return L10n.t("Scroll slowly, then press \(keys) to finish · \(frameCount)",
+        return L10n.t("Scroll slowly, then press \(keys) to finish, Esc to cancel · \(frameCount)",
                       "請慢慢捲動，完成後按 \(keys)，Esc 取消 · \(frameCount) 張")
     }
 

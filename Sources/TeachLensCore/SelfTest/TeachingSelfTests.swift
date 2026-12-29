@@ -178,6 +178,15 @@ enum TeachingSelfTests {
         let stroke = try JSONDecoder().decode(WhiteboardStroke.self, from: old)
         try expect(stroke.kind == .free, "Whiteboard: old strokes should load as free strokes")
 
+        // The pen starts black, which nobody could see on a black page.
+        let black = WhiteboardColor.palette[0], white = WhiteboardColor.palette[WhiteboardColor.palette.count - 1]
+        let pen = WhiteboardModel(document: WhiteboardDocument())
+        try expect(pen.ink == black, "Whiteboard: black ink on a white page")
+        pen.document.currentPage.background = .black
+        try expect(pen.ink == white && pen.color == black, "Whiteboard: black ink should turn white on a black page")
+        pen.document.currentPage.imagePNG = Data([0])
+        try expect(pen.ink == black, "Whiteboard: on a picture the chosen colour stays")
+
         var document = WhiteboardDocument()
         let box = WhiteboardStroke(points: [CGPoint(x: 100, y: 100), CGPoint(x: 300, y: 200)],
                                    color: WhiteboardColor.palette[0], width: 4, isHighlighter: false, kind: .rectangle)

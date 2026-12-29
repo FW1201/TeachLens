@@ -94,6 +94,9 @@ final class DemoMirrorController {
     /// True while a region drag-selection is in progress (before mirroring
     /// actually starts), so a second hotkey press cancels it.
     private var isSelecting = false
+    /// Counts the starts and stops. A start that finds another number after
+    /// waiting for macOS was stopped meanwhile and must show nothing.
+    private var attempt = 0
 
     private var stream: SCStream?
     private var streamStop: StreamStopObserver?
@@ -155,18 +158,21 @@ final class DemoMirrorController {
 
         sourceDisplay = source
         targetDisplay = target
+        // Until the picture is there, the shortcut cancels.
+        isSelecting = true
 
         switch scope {
         case .screen:
-            Task { await beginMirroring(source: source, target: target, region: nil, window: nil) }
+            Task { [attempt] in await beginMirroring(source: source, target: target, region: nil, window: nil, attempt: attempt) }
         case .region:
             beginRegionSelection(source: source, target: target)
         case .window:
-            Task { await beginWindowSelection(source: source, target: target) }
+            Task { [attempt] in await beginWindowSelection(source: source, target: target, attempt: attempt) }
         }
     }
 
     func stop() {
+        attempt += 1
         isSelecting = false
         isActive = false
         trackingTimer?.invalidate()
@@ -182,7 +188,11 @@ final class DemoMirrorController {
 
         cursorLease?.invalidate()
         cursorLease = nil
-        selectionWindow?.orderOut(nil)
+        if let selectionWindow {
+            EscapeKey.shared.uncover(selectionWindow)
+            selectionWindow.orderOut(nil)
+            FocusReturn.giveBack()
+        }
         selectionWindow = nil
         borderWindow?.orderOut(nil)
         borderWindow = nil
@@ -205,12 +215,11 @@ final class DemoMirrorController {
     // MARK: - Region selection (Shift variant)
 
     private func beginRegionSelection(source: DisplayDescriptor, target: DisplayDescriptor) {
-        isSelecting = true
+        let attempt = attempt
         Task { @MainActor in
             guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true),
                   let scDisplay = content.displays.first(where: { $0.displayID == source.id }) else {
-                isSelecting = false
-                reportFailure()
+                if attempt == self.attempt { fail() }
                 return
             }
             let filter = CaptureFilter.withoutOverlays(content, display: scDisplay)
@@ -220,10 +229,10 @@ final class DemoMirrorController {
             configuration.height = Int(source.frame.height * scale)
             configuration.showsCursor = false
             guard let image = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration) else {
-                isSelecting = false
-                reportFailure()
+                if attempt == self.attempt { fail() }
                 return
             }
+            guard attempt == self.attempt else { return }
             showRegionSelector(image: image, source: source, target: target)
         }
     }
@@ -266,22 +275,24 @@ final class DemoMirrorController {
         if let selectionWindow { EscapeKey.shared.uncover(selectionWindow) }
         selectionWindow?.orderOut(nil)
         selectionWindow = nil
-        isSelecting = false
         FocusReturn.giveBack()
 
-        guard let rect else { return }
-        Task { await beginMirroring(source: source, target: target, region: rect, window: nil) }
+        guard let rect else { return stop() }
+        Task { [attempt] in await beginMirroring(source: source, target: target, region: rect, window: nil, attempt: attempt) }
     }
 
     // MARK: - Window selection (Option variant)
 
-    private func beginWindowSelection(source: DisplayDescriptor, target: DisplayDescriptor) async {
-        guard let window = await windowUnderCursor() else {
+    private func beginWindowSelection(source: DisplayDescriptor, target: DisplayDescriptor, attempt: Int) async {
+        let window = await windowUnderCursor()
+        guard attempt == self.attempt else { return }
+        guard let window else {
             NSSound.beep()
+            stop()
             return
         }
         trackedWindowID = window.windowID
-        await beginMirroring(source: source, target: target, region: nil, window: window)
+        await beginMirroring(source: source, target: target, region: nil, window: window, attempt: attempt)
     }
 
     /// Finds the frontmost on-screen window (excluding TeachLens's own windows and
@@ -323,11 +334,12 @@ final class DemoMirrorController {
 
     // MARK: - Mirroring
 
-    private func beginMirroring(source: DisplayDescriptor, target: DisplayDescriptor, region: CGRect?, window: SCWindow?) async {
-        guard let content = try? await CaptureFilter.everyWindow(),
-              let scDisplay = content.displays.first(where: { $0.displayID == source.id }) else {
-            stop()
-            reportFailure()
+    private func beginMirroring(source: DisplayDescriptor, target: DisplayDescriptor, region: CGRect?, window: SCWindow?,
+                                attempt: Int) async {
+        let content = try? await CaptureFilter.everyWindow()
+        guard attempt == self.attempt else { return }
+        guard let content, let scDisplay = content.displays.first(where: { $0.displayID == source.id }) else {
+            fail()
             return
         }
 
@@ -389,14 +401,18 @@ final class DemoMirrorController {
             try newStream.addStreamOutput(output, type: .screen, sampleHandlerQueue: sampleQueue)
             try await newStream.startCapture()
         } catch {
-            stop()
-            reportFailure()
+            if attempt == self.attempt { fail() }
+            return
+        }
+        guard attempt == self.attempt else {
+            try? await newStream.stopCapture()
             return
         }
 
         stream = newStream
         streamStop = newStop
         streamOutput = output
+        isSelecting = false
         isActive = true
 
         // Also leaves out the border, which appears only now.
@@ -498,14 +514,18 @@ final class DemoMirrorController {
 
     private func refreshTrackedWindow(source: DisplayDescriptor) async {
         guard isActive, let trackedWindowID else { return }
+        let attempt = attempt
         guard let content = try? await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true),
               let window = content.windows.first(where: { $0.windowID == trackedWindowID }) else {
             // The mirrored window closed.
-            stop()
+            if attempt == self.attempt { stop() }
             return
         }
+        guard attempt == self.attempt else { return }
 
         let localRect = Self.displayLocalRect(fromQuartzGlobal: window.frame, display: source)
+        // Moved to another screen: keep the last picture instead of an empty one.
+        guard localRect.width >= 1, localRect.height >= 1 else { return }
         if let borderView = borderWindow?.contentView?.subviews.first {
             borderView.frame = localRect
         }
@@ -536,7 +556,8 @@ final class DemoMirrorController {
         borderWindow?.orderFrontRegardless()
     }
 
-    private func reportFailure() {
+    private func fail() {
+        stop()
         GlassToast.shared.show(symbol: "exclamationmark.triangle.fill",
                                title: L10n.t("Mirroring couldn’t start", "無法開始鏡像"),
                                message: L10n.t("Check the Screen Recording permission.", "請檢查「螢幕錄製」權限。"), tint: .orange, duration: 4)

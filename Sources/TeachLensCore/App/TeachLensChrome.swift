@@ -113,6 +113,14 @@ extension View {
         #endif
     }
 
+    /// A thin layer of the window colour behind clear glass. Without it the
+    /// glass takes on a dark slide in light mode (or a white one in dark mode)
+    /// and the icons all but disappear (measured: 4.3:1 before and 10.6:1 now,
+    /// in dark mode 2.1:1 before and 5.2:1 now).
+    func glassBase<S: Shape>(_ shape: S) -> some View {
+        background(shape.fill(Color(nsColor: .windowBackgroundColor).opacity(0.5)))
+    }
+
     /// The floating surface behind a row or column of icon buttons.
     func chromeSurface<S: Shape>(_ shape: S) -> some View {
         modifier(ChromeSurface(shape: shape))
@@ -144,7 +152,7 @@ private struct ChromeSurface<S: Shape>: ViewModifier {
     private func glass(_ content: Content) -> some View {
         #if compiler(>=6.2)
         if #available(macOS 26.0, *) {
-            content.glassEffect(.regular, in: shape)
+            content.glassBase(shape).glassEffect(.regular, in: shape)
         } else {
             content.background(.regularMaterial, in: shape)
         }

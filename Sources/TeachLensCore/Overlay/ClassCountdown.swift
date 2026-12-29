@@ -74,6 +74,7 @@ final class ClassCountdown {
         didSet { if isRunning != oldValue { TeachingState.changed() } }
     }
     var isPaused: Bool { model.paused }
+    var isFinished: Bool { model.finished }
 
     /// Control+Shift+T: start with the last length, or stop.
     func toggle() {
@@ -202,6 +203,7 @@ final class ClassCountdown {
         guard remaining == 0, !model.finished else { return }
         stopTimer()
         model.finished = true
+        TeachingState.changed()
         NSSound(named: "Glass")?.play()
         leaving = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 5_000_000_000)
@@ -299,6 +301,7 @@ private struct CountdownView: View {
 
     @ObservedObject var model: CountdownModel
     @State private var hovering = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var timeColor: Color {
         model.finished ? .red : model.isEnding ? .orange : .primary
@@ -310,13 +313,13 @@ private struct CountdownView: View {
             Image(systemName: model.finished ? "bell.fill" : model.paused ? "pause.fill" : "timer")
                 .font(.system(size: 18 * scale, weight: .semibold))
                 .foregroundStyle(model.finished ? Color.red : model.paused || model.isEnding ? Color.orange : Color.accentColor)
-                .symbolEffect(.bounce, value: model.finished)
+                .symbolEffect(.bounce, value: model.finished && !reduceMotion)
                 .frame(width: 22 * scale)
             VStack(alignment: .leading, spacing: 0) {
                 Text(model.finished ? L10n.t("Time's up", "時間到") : CountdownLength.text(model.remaining))
                     .font(.system(size: (model.finished ? 26 : 36) * scale, weight: .bold, design: .rounded))
                     .monospacedDigit()
-                    .contentTransition(.numericText(countsDown: true))
+                    .contentTransition(reduceMotion ? .identity : .numericText(countsDown: true))
                     .foregroundStyle(timeColor)
                     .lineLimit(1)
                     .minimumScaleFactor(0.6)
@@ -349,8 +352,8 @@ private struct CountdownView: View {
         .environment(\.chromeIconScale, scale > 1 ? 1.2 : 1)
         .onHover { hovering = $0 }
         .opacity(model.visible ? 1 : 0)
-        .scaleEffect(model.visible ? 1 : 0.92, anchor: .topTrailing)
-        .animation(.easeOut(duration: 0.2), value: model.remaining)
+        .scaleEffect(model.visible || reduceMotion ? 1 : 0.92, anchor: .topTrailing)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: model.remaining)
         .accessibilityElement(children: .contain)
     }
 

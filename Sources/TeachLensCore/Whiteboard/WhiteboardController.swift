@@ -87,6 +87,9 @@ final class WhiteboardModel: ObservableObject {
 
     static let widths: [Double] = [2, 4, 8, 12]
 
+    /// What the pen draws in: the chosen colour, or white for black on a black page.
+    var ink: WhiteboardColor { document.currentPage.readable(color) }
+
     init(document: WhiteboardDocument) {
         self.document = document
     }
@@ -373,16 +376,20 @@ final class WhiteboardCanvasView: NSView, NSTextFieldDelegate {
         commitText()
         guard let model else { return }
         textOrigin = canvas
-        let probe = WhiteboardStroke(points: [canvas], color: model.color, width: model.width, isHighlighter: false,
+        let probe = WhiteboardStroke(points: [canvas], color: model.ink, width: model.width, isHighlighter: false,
                                      kind: .text, text: "")
         let fontSize = probe.fontSize * canvasScale
         let origin = viewPoint(canvas)
         let field = NSTextField(frame: NSRect(x: origin.x - 4, y: origin.y - 2, width: 320, height: fontSize * 1.5))
         field.font = .systemFont(ofSize: fontSize, weight: .semibold)
-        field.textColor = NSColor(cgColor: model.color.cgColor) ?? .black
+        // The page's own colour behind the words: white ink on a black page
+        // could not be seen on a white field.
+        let onBlack = model.document.currentPage.background == .black
+        field.appearance = NSAppearance(named: onBlack ? .darkAqua : .aqua)
+        field.textColor = NSColor(cgColor: model.ink.cgColor) ?? .textColor
         field.isBordered = false
         field.drawsBackground = true
-        field.backgroundColor = NSColor.white.withAlphaComponent(0.85)
+        field.backgroundColor = (onBlack ? NSColor(red: 0.08, green: 0.09, blue: 0.10, alpha: 1) : .white).withAlphaComponent(0.85)
         field.focusRingType = .exterior
         field.placeholderString = L10n.t("Type, then press Return", "輸入文字後按 Return")
         field.delegate = self
@@ -400,7 +407,7 @@ final class WhiteboardCanvasView: NSView, NSTextFieldDelegate {
         guard let model, !text.isEmpty else { return }
         model.checkpoint()
         model.document.currentPage.strokes.append(
-            WhiteboardStroke(points: [textOrigin], color: model.color, width: model.width, isHighlighter: false,
+            WhiteboardStroke(points: [textOrigin], color: model.ink, width: model.width, isHighlighter: false,
                              kind: .text, text: text))
         needsDisplay = true
         onChange?()
@@ -453,11 +460,11 @@ final class WhiteboardCanvasView: NSView, NSTextFieldDelegate {
         case .eraser:
             erase(at: point)
         case .line, .arrow, .rectangle, .ellipse:
-            setActiveStroke(WhiteboardStroke(points: [point, point], color: model.color, width: model.width,
+            setActiveStroke(WhiteboardStroke(points: [point, point], color: model.ink, width: model.width,
                                              isHighlighter: false, kind: model.tool.strokeKind), changed: .null)
         case .pen, .highlighter:
             let highlighter = model.tool == .highlighter
-            let stroke = WhiteboardStroke(points: [point], color: model.color,
+            let stroke = WhiteboardStroke(points: [point], color: model.ink,
                                           width: highlighter ? max(16, model.width * 4) : model.width,
                                           isHighlighter: highlighter)
             setActiveStroke(stroke, changed: stroke.paintedRect)
@@ -721,7 +728,7 @@ struct WhiteboardView: View {
     }
 
     private func swatch(_ color: WhiteboardColor, index: Int) -> some View {
-        let selected = model.color == color && model.tool.usesColor
+        let selected = model.ink == color && model.tool.usesColor
         return Button {
             model.color = color
             if !model.tool.usesColor { model.tool = .pen }

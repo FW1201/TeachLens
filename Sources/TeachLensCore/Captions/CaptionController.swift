@@ -394,10 +394,10 @@ final class CaptionController: NSObject, NSMenuItemValidation {
         )
         alert.addButton(withTitle: L10n.t("Open Settings…", "打開系統設定…"))
         alert.addButton(withTitle: L10n.t("Not Now", "稍後"))
-        NSApp.activate(ignoringOtherApps: true)
-        if alert.runModal() == .alertFirstButtonReturn,
-           let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?"
-               + (microphone ? "Privacy_Microphone" : "Privacy_SpeechRecognition")) {
+        FocusReturn.takeFocus()
+        guard alert.runModal() == .alertFirstButtonReturn else { return FocusReturn.giveBack() }
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?"
+            + (microphone ? "Privacy_Microphone" : "Privacy_SpeechRecognition")) {
             NSWorkspace.shared.open(url)
         }
     }
@@ -653,6 +653,8 @@ final class CaptionController: NSObject, NSMenuItemValidation {
             alert.messageText = L10n.t("No captions yet", "還沒有字幕內容")
             alert.informativeText = L10n.t("Turn on live captions and speak, then export again.",
                                            "請先開啟即時字幕並說話，再匯出。")
+            FocusReturn.takeFocus()
+            defer { FocusReturn.giveBack() }
             alert.runModal()
             return false
         }
@@ -808,7 +810,7 @@ final class CaptionController: NSObject, NSMenuItemValidation {
         add(L10n.t("Export Transcript (.vtt)…", "匯出逐字稿（.vtt）…"), #selector(exportVTT))
         add(L10n.t("Export Transcript (.txt)…", "匯出逐字稿（.txt）…"), #selector(exportTXT))
         add(L10n.t("Export Captions for Last Recording (.srt)…", "匯出上一段錄影的字幕（.srt）…"), #selector(exportLastRecording))
-        add(L10n.t("Clear Transcript", "清除逐字稿"), #selector(clearTranscript))
+        add(L10n.t("Clear Transcript…", "清除逐字稿…"), #selector(clearTranscript))
         return menu
     }
 

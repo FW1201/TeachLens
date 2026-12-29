@@ -1307,6 +1307,7 @@ final class RecordingController {
                 view.onComplete = { rect in
                     cursorLease?.invalidate()
                     cursorLease = nil
+                    if let holder { EscapeKey.shared.uncover(holder) }
                     holder?.orderOut(nil)
                     holder = nil
                     FocusReturn.giveBack()
@@ -1316,6 +1317,7 @@ final class RecordingController {
                 window.makeKeyAndOrderFront(nil)
                 FocusReturn.takeFocus()
                 window.makeFirstResponder(view)
+                EscapeKey.shared.cover(window) { [weak view] in view?.onComplete?(nil) }
                 cursorLease = CrosshairCursorLease(window: window)
                 cursorLease?.activate()
             } catch {
@@ -1346,6 +1348,8 @@ final class RecordingController {
 
     private func presentError(_ error: Error) {
         let alert = NSAlert(error: error)
+        FocusReturn.takeFocus()
+        defer { FocusReturn.giveBack() }
         alert.runModal()
     }
 }

@@ -263,8 +263,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         // On a fresh install, open the three-step guide so the user has a clear
         // entry point instead of a silent menu-bar-only launch (issue #21).
         // Upgrading users are detected as returning by hasCompletedFirstLaunch,
-        // so they don't get an unexpected pop-up.
-        if !settingsStore.hasCompletedFirstLaunch {
+        // so they don't get an unexpected pop-up. A guide left halfway, for
+        // example to reopen TeachLens for a permission, goes on.
+        if !settingsStore.hasCompletedFirstLaunch || OnboardingController.unfinishedStep() != nil {
             onboarding?.show(firstLaunch: true)
         }
         settingsStore.markFirstLaunchCompleted()
