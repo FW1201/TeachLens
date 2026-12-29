@@ -9,9 +9,9 @@ Read [`AGENTS.md`](AGENTS.md) first: build commands, code map and conventions.
   whiteboard redo/ellipse/move/duplicate, drawing on the live screen, recording countdown and
   1080p, optional shortcuts, class time, microphone check). Not approved: 08 (transcript on
   disk). Waiting: 06 (caption word list, after test F-12). Postponed: 10–16.
-- 2026-12-29: beta.10 was tried on the owner's Mac with real mouse, keyboard and microphone: 130 of
+- 2026-12-29: beta.10 was tried on the owner's Mac with real mouse, keyboard and microphone: 133 of
   245 cases pass (`docs/test-plans/2026-12-29-full-checklist.md`); two rounds of fixes followed, see
-  the end of the test report. Not yet retried: text after `[paste]` in Auto Typing. Not tested:
+  the end of the test report. The fixes were retried. Not tested:
   Keynote/PowerPoint shows, a second display, a camera, real online meetings.
 - beta.9 (never released) contains the repair round (beta.6 to beta.8, never
   released separately) and the owner-approved list A1–A12, B1–B7, C1–C5: safe recordings with

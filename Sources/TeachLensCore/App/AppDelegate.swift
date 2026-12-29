@@ -221,6 +221,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         classSession.makeRecord = { ClassRecord(captions: captionController, whiteboard: whiteboardController) }
         self.classSession = classSession
 
+        FocusReturn.watchMenus()
         statusItem = makeStatusItem(controller: appController!, courseModes: courseModeController)
         languageObserver = NotificationCenter.default.addObserver(
             forName: L10n.didChangeNotification, object: nil, queue: .main

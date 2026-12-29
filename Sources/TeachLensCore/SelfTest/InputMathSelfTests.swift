@@ -18,6 +18,9 @@ enum InputMathSelfTests {
     /// The keyboard goes back to the slides, but never away from something that
     /// opened meanwhile.
     private static func testFocusReturn() throws {
+        try expect(FocusReturn.isLostToMenu(lostAt: 100, now: 100.05) && !FocusReturn.isLostToMenu(lostAt: 100, now: 102)
+                   && !FocusReturn.isLostToMenu(lostAt: 100, now: 99),
+                   "Only a window that lost the keyboard to the menu bar icon comes back")
         try expect(FocusReturn.isDue(asked: 3, now: 3, isActive: true, inDialog: false),
                    "Focus: the app beneath should get the keyboard back")
         try expect(!FocusReturn.isDue(asked: 3, now: 4, isActive: true, inDialog: false),

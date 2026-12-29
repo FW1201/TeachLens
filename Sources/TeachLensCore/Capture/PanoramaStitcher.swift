@@ -878,6 +878,14 @@ public enum PanoramaStitcher {
         return count > 0 ? Double(total) / Double(count) : Double.greatestFiniteMagnitude
     }
 
+    /// A fixed strip too narrow or too pale for the checks below, such as a
+    /// scroll bar that the selected region only just touches. It counts when
+    /// every row, from the very edge on, stays the same in every transition.
+    static func paleEdgeRows(stationary: [Int], pale: [Int], support: [Int]) -> Int {
+        let rows = support.indices.prefix { support[$0] >= 2 && max(stationary[$0], pale[$0]) == support[$0] }.count
+        return rows > 0 && rows < support.count ? min(support.count, rows + 4) : 0
+    }
+
     /// Detect a fixed header at the top of the captured region. For a real
     /// sticky header, `cur[y]` stays nearly identical to `prev[y]`, while the
     /// scrolled-page comparison `cur[y]` vs. `prev[y + stepY]` is clearly
@@ -934,7 +942,8 @@ public enum PanoramaStitcher {
         }
 
         let height = lastHeaderRow + 1
-        return height >= 12 && height < maxHeader ? min(maxHeader, height + 4) : 0
+        if height >= 12 && height < maxHeader { return min(maxHeader, height + 4) }
+        return paleEdgeRows(stationary: stationary, pale: pale, support: support)
     }
 
     /// Mirror of `fixedTopHeaderHeight` for a sticky footer pinned to the bottom
@@ -991,7 +1000,8 @@ public enum PanoramaStitcher {
         }
 
         let height = lastFooterRow + 1
-        return height >= 12 && height < maxFooter ? min(maxFooter, height + 4) : 0
+        if height >= 12 && height < maxFooter { return min(maxFooter, height + 4) }
+        return paleEdgeRows(stationary: stationary, pale: pale, support: support)
     }
 
     /// Determine the inter-frame shift. On the first pair (`axis == nil`) both

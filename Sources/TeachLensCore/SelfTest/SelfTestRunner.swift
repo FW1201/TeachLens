@@ -98,7 +98,10 @@ public enum SelfTestRunner {
         try testPanoramaFixedHeaderSuppression()
         try testPanoramaFooterDoesNotAttractSmallShift()
         try testPanoramaFixedFooterSuppression()
-        try testPanoramaPaleFooterEdge()
+        try testPanoramaPaleFooterEdge(bar: 18, edge: 6)
+        // A region that just touches a pale scroll bar, and one with all of it.
+        try testPanoramaPaleFooterEdge(bar: 0, edge: 4)
+        try testPanoramaPaleFooterEdge(bar: 0, edge: 30)
         try testPanoramaSkipsRepeatedCaptures()
         try testPanoramaRejectsStationaryRepaintShift()
         try testPanoramaKeepsScrollBesideStaticContent()
@@ -1723,8 +1726,8 @@ public enum SelfTestRunner {
     /// repeated bands through the document body.
     /// A light grey bar with a fainter edge above it, as at the bottom of many
     /// windows: the edge must not stay behind as a line at every seam.
-    private static func testPanoramaPaleFooterEdge() throws {
-        let width = 320, height = 240, edge = 6, bar = 18, step = 44, count = 8
+    private static func testPanoramaPaleFooterEdge(bar: Int, edge: Int) throws {
+        let width = 320, height = 240, step = 44, count = 8
         func page(_ x: Int, _ y: Int) -> UInt8 {
             let hash = (UInt32(x / 4) &* 747_796_405) ^ (UInt32(y / 2) &* 2_891_336_453)
             return x < 40 && y % 24 < 14 && (hash >> 13) % 3 == 0 ? 30 : 255
@@ -1746,7 +1749,7 @@ public enum SelfTestRunner {
             (0..<width).allSatisfy { stitched.pixels[(y * width + $0) * 4] == 241 }
         }
         try expect(stitched.height == height + step * (count - 1) && faint.isEmpty,
-                   "Expected no line from the footer's edge at the seams, height \(stitched.height), lines at \(faint)")
+                   "Expected no line from the footer's edge (\(bar) + \(edge) rows) at the seams, height \(stitched.height), lines at \(faint)")
     }
 
     private static func testPanoramaFixedFooterSuppression() throws {

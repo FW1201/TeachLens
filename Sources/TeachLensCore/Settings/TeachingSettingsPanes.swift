@@ -140,7 +140,7 @@ struct CourseModeSettingsPane: View {
             }
             Section {
                 HStack {
-                    Button { controller.saveCurrent() } label: { Label(L10n.t("Save current setup…", "存成新模式…"), systemImage: "plus.square.on.square") }
+                    Button { controller.saveCurrent() } label: { Label(L10n.t("Save as mode…", "存成新模式…"), systemImage: "plus.square.on.square") }
                     Button { controller.importModes() } label: { Label(L10n.t("Import…", "匯入…"), systemImage: "square.and.arrow.down") }
                     Button { controller.exportModes() } label: { Label(L10n.t("Export…", "匯出…"), systemImage: "square.and.arrow.up") }
                         .disabled(!hasCustomModes)
