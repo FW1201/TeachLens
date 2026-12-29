@@ -4,7 +4,7 @@ import SwiftUI
 /// Each global shortcut set in the tool panes.
 enum ToolHotKey: CaseIterable, Sendable {
     case zoom, live, draw, breakTimer, snip, snipOcr, record, panorama, demoMirror
-    case whiteboard, countdown, hideOverlays
+    case whiteboard, countdown, hideOverlays, liveInk, pauseRecord, classSession
     #if !TEACHLENS_APP_STORE
     case demoType
     #endif
@@ -25,6 +25,9 @@ enum ToolHotKey: CaseIterable, Sendable {
         case .whiteboard: return ["Whiteboard"]
         case .countdown: return ["Class Countdown"]
         case .hideOverlays: return ["Hide Overlays"]
+        case .liveInk: return ["Live Drawing"]
+        case .pauseRecord: return ["Pause Recording"]
+        case .classSession: return ["Class"]
         #if !TEACHLENS_APP_STORE
         case .demoType: return ["DemoType", "DemoType Reset"]
         #endif
@@ -34,7 +37,7 @@ enum ToolHotKey: CaseIterable, Sendable {
     /// Shortcuts that may be switched off (key code 0).
     var isOptional: Bool {
         switch self {
-        case .snipOcr, .whiteboard, .countdown, .hideOverlays: return true
+        case .snipOcr, .whiteboard, .countdown, .hideOverlays, .liveInk, .pauseRecord, .classSession: return true
         #if !TEACHLENS_APP_STORE
         case .demoType: return true
         #endif
@@ -155,6 +158,9 @@ final class ToolSettingsModel: NSObject, ObservableObject {
         case .whiteboard: return (settings.whiteboardHotKeyCode, settings.whiteboardHotKeyModifiers)
         case .countdown: return (settings.countdownHotKeyCode, settings.countdownHotKeyModifiers)
         case .hideOverlays: return (settings.hideOverlaysHotKeyCode, settings.hideOverlaysHotKeyModifiers)
+        case .liveInk: return (settings.liveInkHotKeyCode, settings.liveInkHotKeyModifiers)
+        case .pauseRecord: return (settings.pauseRecordHotKeyCode, settings.pauseRecordHotKeyModifiers)
+        case .classSession: return (settings.classSessionHotKeyCode, settings.classSessionHotKeyModifiers)
         #if !TEACHLENS_APP_STORE
         case .demoType: return (settings.demoTypeHotKeyCode, settings.demoTypeHotKeyModifiers)
         #endif
@@ -176,6 +182,9 @@ final class ToolSettingsModel: NSObject, ObservableObject {
             case .whiteboard: settings.whiteboardHotKeyCode = code; settings.whiteboardHotKeyModifiers = modifiers
             case .countdown: settings.countdownHotKeyCode = code; settings.countdownHotKeyModifiers = modifiers
             case .hideOverlays: settings.hideOverlaysHotKeyCode = code; settings.hideOverlaysHotKeyModifiers = modifiers
+            case .liveInk: settings.liveInkHotKeyCode = code; settings.liveInkHotKeyModifiers = modifiers
+            case .pauseRecord: settings.pauseRecordHotKeyCode = code; settings.pauseRecordHotKeyModifiers = modifiers
+            case .classSession: settings.classSessionHotKeyCode = code; settings.classSessionHotKeyModifiers = modifiers
             #if !TEACHLENS_APP_STORE
             case .demoType: settings.demoTypeHotKeyCode = code; settings.demoTypeHotKeyModifiers = modifiers
             #endif
@@ -457,9 +466,10 @@ struct GeneralToolPane: View {
                 } label: {
                     Label(L10n.t("Language", "語言"), systemImage: "globe")
                 }
+                HotKeyRow(model: model, title: L10n.t("Start or end class", "開始上課／下課"), hotKey: .classSession)
                 HotKeyRow(model: model, title: L10n.t("Hide everything students see", "隱藏所有畫面提示"), hotKey: .hideOverlays)
-                Text(L10n.t("Hides keystrokes, spotlight and captions. A class countdown, QR code or whiteboard stays on screen.",
-                            "會隱藏按鍵顯示、聚光燈和字幕；課堂倒數、QR 碼與白板仍會留在畫面上。"))
+                Text(L10n.t("Hides keystrokes, spotlight and captions. A class countdown, QR code, whiteboard or live drawing stays on screen.",
+                            "會隱藏按鍵顯示、聚光燈和字幕；課堂倒數、QR 碼、白板與即時標註仍會留在畫面上。"))
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section(L10n.t("About", "關於")) {
@@ -514,6 +524,10 @@ struct DrawToolPane: View {
                               "左鍵開始畫，右鍵結束；⌘Z 復原，E 全部清除。")) {
             Section {
                 HotKeyRow(model: model, title: L10n.t("Draw without zoom", "不放大直接畫"), hotKey: .draw)
+                HotKeyRow(model: model, title: L10n.t("Draw on live screen", "即時標註"), hotKey: .liveInk)
+                Text(L10n.t("Drawing freezes the screen. On the live screen, videos keep playing, and the laser pointer lets you click as usual.",
+                            "「畫筆」會凍結畫面。「即時標註」時影片照常播放，用雷射筆還可以照常點按。"))
+                    .font(.caption).foregroundStyle(.secondary)
                 Toggle(L10n.t("Show the pen palette while drawing", "畫圖時顯示畫筆工具盤"), isOn: $showsPalette)
             }
             Section(L10n.t("While drawing", "畫筆操作")) {
@@ -737,6 +751,7 @@ struct RecordToolPane: View {
                               "錄製全螢幕為 MP4；加 Shift 錄製區域。再按一次停止。")) {
             Section {
                 HotKeyRow(model: model, title: L10n.t("Record shortcut", "錄影快捷鍵"), hotKey: .record)
+                HotKeyRow(model: model, title: L10n.t("Pause or resume", "暫停／繼續"), hotKey: .pauseRecord)
                 LabeledContent(L10n.t("Edit an existing video", "剪輯現有影片")) {
                     Button { model.openTrimEditor() } label: { Label(L10n.t("Trim…", "剪輯…"), systemImage: "scissors") }
                 }

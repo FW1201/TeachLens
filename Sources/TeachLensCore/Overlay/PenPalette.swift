@@ -10,6 +10,8 @@ final class PenPalette {
         case tool(AnnotationTool)
         case color(AnnotationColor)
         case width(CGFloat)
+        /// Only on the live screen.
+        case laser
         case undo, clear, leave
     }
 
@@ -24,13 +26,19 @@ final class PenPalette {
     var onPointerInside: ((Bool) -> Void)?
     var onAction: ((Action) -> Void)?
 
-    private let model = PenPaletteModel()
+    private let model: PenPaletteModel
     private var panel: NSPanel?
 
-    func show(on screen: CGRect, tool: AnnotationTool, color: AnnotationColor, width: CGFloat, stroking: Bool) {
+    /// `isLive`: for the moving screen, with a laser pointer and without text.
+    init(isLive: Bool = false) {
+        model = PenPaletteModel(isLive: isLive)
+    }
+
+    func show(on screen: CGRect, tool: AnnotationTool, color: AnnotationColor, width: CGFloat, laser: Bool = false, stroking: Bool) {
         if model.tool != tool { model.tool = tool }
         if model.color != color { model.color = color }
         if model.width != width { model.width = width }
+        if model.laser != laser { model.laser = laser }
         if model.stroking != stroking { model.stroking = stroking }
         if let panel, panel.isVisible { return }
         let panel = self.panel ?? makePanel()
@@ -70,10 +78,16 @@ final class PenPalette {
 
 @MainActor
 private final class PenPaletteModel: ObservableObject {
+    let isLive: Bool
+    @Published var laser = false
     @Published var tool: AnnotationTool = .pen
     @Published var color: AnnotationColor = .red
     @Published var width: CGFloat = AnnotationStyle.default.rootWidth
     @Published var stroking = false
+
+    init(isLive: Bool) {
+        self.isLive = isLive
+    }
 }
 
 /// Reports the pointer coming and going even though its window is never key.
@@ -115,8 +129,12 @@ private struct PenPaletteView: View {
 
     var body: some View {
         VStack(spacing: 4) {
-            ForEach(Array(PenPalette.tools.enumerated()), id: \.offset) { _, tool in
-                button(tool.symbol, tool.help, isOn: model.tool == tool) { run(.tool(tool)) }
+            if model.isLive {
+                button("wand.and.rays", L10n.t("Laser Pointer (D) — you can still click the screen", "雷射筆（D），可以照常點按畫面"),
+                       isOn: model.laser) { run(.laser) }
+            }
+            ForEach(PenPalette.tools.filter { !model.isLive || $0 != .text }, id: \.self) { tool in
+                button(tool.symbol, tool.help, isOn: !model.laser && model.tool == tool) { run(.tool(tool)) }
             }
             ChromeDivider(vertical: false)
             LazyVGrid(columns: [GridItem(.fixed(18), spacing: 5), GridItem(.fixed(18))], spacing: 5) {

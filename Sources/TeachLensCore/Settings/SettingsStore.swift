@@ -128,6 +128,14 @@ struct AppSettings: Equatable {
     var countdownHotKeyModifiers: UInt = (1 << 18) | (1 << 17)
     var hideOverlaysHotKeyCode: Int = 4
     var hideOverlaysHotKeyModifiers: UInt = (1 << 18) | (1 << 19) | (1 << 20)
+    /// Off until the teacher chooses one: draw on the live screen, pause the
+    /// recording, start or end the class.
+    var liveInkHotKeyCode: Int = 0
+    var liveInkHotKeyModifiers: UInt = 0
+    var pauseRecordHotKeyCode: Int = 0
+    var pauseRecordHotKeyModifiers: UInt = 0
+    var classSessionHotKeyCode: Int = 0
+    var classSessionHotKeyModifiers: UInt = 0
 
     static let defaults = AppSettings(
         defaultZoomFactor: 2,
@@ -251,6 +259,12 @@ final class UserDefaultsSettingsStore: SettingsStore {
         static let countdownHotKeyModifiers = "countdownHotKeyModifiers"
         static let hideOverlaysHotKeyCode = "hideOverlaysHotKeyCode"
         static let hideOverlaysHotKeyModifiers = "hideOverlaysHotKeyModifiers"
+        static let liveInkHotKeyCode = "liveInkHotKeyCode"
+        static let liveInkHotKeyModifiers = "liveInkHotKeyModifiers"
+        static let pauseRecordHotKeyCode = "pauseRecordHotKeyCode"
+        static let pauseRecordHotKeyModifiers = "pauseRecordHotKeyModifiers"
+        static let classSessionHotKeyCode = "classSessionHotKeyCode"
+        static let classSessionHotKeyModifiers = "classSessionHotKeyModifiers"
         static let breakHotKeyCode = "breakHotKeyCode"
         static let breakHotKeyModifiers = "breakHotKeyModifiers"
         static let breakDurationMinutes = "breakDurationMinutes"
@@ -458,6 +472,21 @@ final class UserDefaultsSettingsStore: SettingsStore {
             settings.hideOverlaysHotKeyModifiers = UInt(bitPattern: defaults.integer(forKey: Key.hideOverlaysHotKeyModifiers))
         }
 
+        if defaults.object(forKey: Key.liveInkHotKeyCode) != nil {
+            settings.liveInkHotKeyCode = defaults.integer(forKey: Key.liveInkHotKeyCode)
+            settings.liveInkHotKeyModifiers = UInt(bitPattern: defaults.integer(forKey: Key.liveInkHotKeyModifiers))
+        }
+
+        if defaults.object(forKey: Key.pauseRecordHotKeyCode) != nil {
+            settings.pauseRecordHotKeyCode = defaults.integer(forKey: Key.pauseRecordHotKeyCode)
+            settings.pauseRecordHotKeyModifiers = UInt(bitPattern: defaults.integer(forKey: Key.pauseRecordHotKeyModifiers))
+        }
+
+        if defaults.object(forKey: Key.classSessionHotKeyCode) != nil {
+            settings.classSessionHotKeyCode = defaults.integer(forKey: Key.classSessionHotKeyCode)
+            settings.classSessionHotKeyModifiers = UInt(bitPattern: defaults.integer(forKey: Key.classSessionHotKeyModifiers))
+        }
+
         if defaults.object(forKey: Key.breakHotKeyCode) != nil {
             settings.breakHotKeyCode = defaults.integer(forKey: Key.breakHotKeyCode)
         }
@@ -603,6 +632,12 @@ final class UserDefaultsSettingsStore: SettingsStore {
         defaults.set(Int(bitPattern: settings.countdownHotKeyModifiers), forKey: Key.countdownHotKeyModifiers)
         defaults.set(settings.hideOverlaysHotKeyCode, forKey: Key.hideOverlaysHotKeyCode)
         defaults.set(Int(bitPattern: settings.hideOverlaysHotKeyModifiers), forKey: Key.hideOverlaysHotKeyModifiers)
+        defaults.set(settings.liveInkHotKeyCode, forKey: Key.liveInkHotKeyCode)
+        defaults.set(Int(bitPattern: settings.liveInkHotKeyModifiers), forKey: Key.liveInkHotKeyModifiers)
+        defaults.set(settings.pauseRecordHotKeyCode, forKey: Key.pauseRecordHotKeyCode)
+        defaults.set(Int(bitPattern: settings.pauseRecordHotKeyModifiers), forKey: Key.pauseRecordHotKeyModifiers)
+        defaults.set(settings.classSessionHotKeyCode, forKey: Key.classSessionHotKeyCode)
+        defaults.set(Int(bitPattern: settings.classSessionHotKeyModifiers), forKey: Key.classSessionHotKeyModifiers)
         defaults.set(settings.breakHotKeyCode, forKey: Key.breakHotKeyCode)
         defaults.set(Int(bitPattern: settings.breakHotKeyModifiers), forKey: Key.breakHotKeyModifiers)
         defaults.set(settings.breakDurationMinutes, forKey: Key.breakDurationMinutes)

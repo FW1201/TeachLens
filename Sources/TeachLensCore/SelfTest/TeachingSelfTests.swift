@@ -14,6 +14,12 @@ enum TeachingSelfTests {
         try testCountdownPlacement()
         try testWhiteboardCovered()
         try testPenMemory()
+        try testWhiteboardRedo()
+        try testWhiteboardMoveAndDuplicate()
+        try testLaserTrail()
+        try testDrawingKeys()
+        try testLiveInk()
+        try testOptionalShortcuts()
         try testWindowsEquivalents()
         try testCaptionFormats()
         try testCaptionSentenceTracker()
@@ -475,6 +481,143 @@ enum TeachingSelfTests {
         try expect(!WhiteboardController.isCovered(board, by: []), "Nothing above means it can be seen")
         try expect(!WhiteboardController.isCovered(board, by: [CGRect(x: 790, y: 0, width: 500, height: 600)]), "A window at the edge covers nothing")
         try expect(WhiteboardController.isCovered(board, by: [CGRect(x: 400, y: 100, width: 500, height: 600)]), "A window on half of it covers it")
+    }
+
+    private static func testWhiteboardRedo() throws {
+        let model = WhiteboardModel(document: WhiteboardDocument())
+        func draw(_ x: Double) {
+            model.checkpoint()
+            model.document.currentPage.strokes.append(
+                WhiteboardStroke(points: [CGPoint(x: x, y: 10)], color: WhiteboardColor.palette[0], width: 4, isHighlighter: false))
+        }
+        draw(1); draw(2)
+        model.undo(); model.undo()
+        try expect(model.document.currentPage.isEmpty && model.canRedo && !model.canUndo, "Undo should take both strokes back")
+        model.redo()
+        try expect(model.document.currentPage.strokes.count == 1 && model.canUndo && model.canRedo, "Redo should bring one back")
+        model.checkpoint()
+        model.discardCheckpointIfUnchanged()
+        try expect(model.canRedo, "A gesture that changed nothing must keep Redo")
+        draw(3)
+        try expect(!model.canRedo && model.document.currentPage.strokes.count == 2, "Something new ends Redo")
+        model.redo()
+        try expect(model.document.currentPage.strokes.count == 2, "Redo with nothing to redo changes nothing")
+    }
+
+    private static func testWhiteboardMoveAndDuplicate() throws {
+        let ink = WhiteboardColor.palette[0]
+        let line = WhiteboardStroke(points: [CGPoint(x: 100, y: 100), CGPoint(x: 300, y: 100)], color: ink, width: 4, isHighlighter: false, kind: .line)
+        let circle = WhiteboardStroke(points: [CGPoint(x: 400, y: 200), CGPoint(x: 800, y: 600)], color: ink, width: 4, isHighlighter: false, kind: .ellipse)
+        var document = WhiteboardDocument()
+        document.currentPage.strokes = [line, circle]
+        let page = document.currentPage
+        try expect(page.topStroke(at: CGPoint(x: 200, y: 105)) == 0, "A line is grabbed near its ink")
+        try expect(page.topStroke(at: CGPoint(x: 400, y: 400)) == 1 && page.topStroke(at: CGPoint(x: 600, y: 400)) == 1,
+                   "An ellipse is grabbed at its rim or from inside")
+        try expect(page.topStroke(at: CGPoint(x: 1200, y: 900)) == nil, "Nothing to grab on empty paper")
+        try expect(!document.hasStroke(at: CGPoint(x: 600, y: 400), radius: 14) && document.hasStroke(at: CGPoint(x: 600, y: 200), radius: 14),
+                   "The eraser touches the rim of an ellipse, not its middle")
+
+        let moved = line.moved(from: CGPoint(x: 200, y: 100), to: CGPoint(x: 250, y: 160))
+        try expect(moved.points == [CGPoint(x: 150, y: 160), CGPoint(x: 350, y: 160)], "Unexpected move: \(moved.points)")
+        let away = line.moved(from: CGPoint(x: 200, y: 100), to: CGPoint(x: 5000, y: -900))
+        try expect(away.points == [CGPoint(x: 1500, y: 0), CGPoint(x: 1700, y: 0)], "The grabbed point must stay on the page: \(away.points)")
+
+        document.addPage()
+        document.go(-1)
+        document.duplicateCurrentPage()
+        try expect(document.pages.count == 3 && document.currentIndex == 1 && document.pages[1] == document.pages[0],
+                   "The copy should come right after the page")
+        document.currentPage.strokes.removeAll()
+        try expect(document.pages[0].strokes.count == 2, "Changing the copy must not change the original")
+        let saved = try JSONDecoder().decode(WhiteboardDocument.self, from: JSONEncoder().encode(document))
+        try expect(saved == document, "An ellipse should survive saving")
+    }
+
+    private static func testLaserTrail() throws {
+        var laser = LaserTrail()
+        laser.begin(at: CGPoint(x: 10, y: 10), now: 0)
+        laser.add(CGPoint(x: 50, y: 10), now: 0.5)
+        try expect(!laser.isResting && laser.rect.contains(CGPoint(x: 50, y: 10)), "Two points make a trail")
+        laser.fade(now: 1.8)
+        try expect(laser.isResting && laser.strokes[0][0].point == CGPoint(x: 50, y: 10), "The dot stays under a resting pointer")
+        laser.fade(now: 60)
+        try expect(laser.isResting, "However long it rests")
+        laser.add(CGPoint(x: 60, y: 10), now: 90)
+        laser.fade(now: 90.1)
+        try expect(laser.strokes[0].count == 2, "Moving on starts from the dot")
+        laser.isHeld = false
+        laser.fade(now: 92)
+        try expect(laser.isEmpty, "A released laser fades completely")
+    }
+
+    private static func testDrawingKeys() throws {
+        try expect(AppCommand.drawingKey("r", shift: false) == .setColor(.red), "R is red")
+        try expect(AppCommand.drawingKey("p", shift: true) == .setHighlightColor(.pink), "Shift marks")
+        try expect(AppCommand.drawingKey("e", shift: false) == .clear && AppCommand.drawingKey("]", shift: false) == .increasePenWidth,
+                   "E clears and ] widens")
+        // D is the laser on the live screen, T typing on a frozen one.
+        try expect(["d", "t", "q", ""].allSatisfy { AppCommand.drawingKey($0, shift: false) == nil }, "Other keys are free")
+    }
+
+    /// The live screen shows ink through a clear window, and only a pen takes
+    /// the mouse and the keyboard.
+    private static func testLiveInk() throws {
+        let frame = CGRect(x: 0, y: 0, width: 200, height: 100)
+        let panel = LiveInk.makePanel(frame: frame)
+        panel.takesInput = true
+        try expect(panel.canBecomeKey && !panel.ignoresMouseEvents && !panel.isOpaque, "The pen takes clicks and keys")
+        panel.takesInput = false
+        try expect(!panel.canBecomeKey && panel.ignoresMouseEvents, "The laser leaves both to the app beneath")
+
+        let annotations = AnnotationController()
+        let view = LiveInkView(frame: frame, annotations: annotations)
+        let container = view.makeContainer()
+        annotations.apply(.setPenWidth(10))
+        annotations.begin(at: CGPoint(x: 20, y: 20))
+        annotations.end(at: CGPoint(x: 180, y: 20))
+        view.updateScene()
+        guard let context = CGContext(data: nil, width: 200, height: 100, bitsPerComponent: 8, bytesPerRow: 800,
+                                      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+              let layer = view.scene.layer, let data = context.data else { throw SelfTestError.failure("bitmap") }
+        layer.layoutIfNeeded()
+        layer.render(in: context)
+        func pixel(_ x: Int, _ y: Int) -> [UInt8] {
+            (0..<4).map { data.load(fromByteOffset: y * 800 + x * 4 + $0, as: UInt8.self) }
+        }
+        let ink = pixel(100, 20), empty = pixel(100, 70)
+        try expect(ink[3] == 255 && ink[0] > 180 && ink[2] < 120, "The stroke should be red near the top, got \(ink)")
+        try expect(empty[3] <= 2, "The rest should let the screen through, got \(empty)")
+        try expect(container.subviews.count == 2, "Ink beneath, input above")
+
+        view.usesLaser = true
+        view.moveLaser(to: CGPoint(x: 50, y: 50), now: 1)
+        try expect(view.laser.isResting, "The laser starts under the pointer")
+        view.moveLaser(to: CGPoint(x: 500, y: 50), now: 1.1)
+        try expect(!view.laser.isHeld, "On another screen it goes out")
+        view.usesLaser = false
+        try expect(view.laser.isEmpty && annotations.annotationSnapshot.count == 1, "Back to the pen the drawing is still there")
+    }
+
+    private static func testOptionalShortcuts() throws {
+        let suite = "TeachLensSelfTest.Optional.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suite) else { throw SelfTestError.failure("defaults") }
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = UserDefaultsSettingsStore(defaults: defaults)
+        var settings = store.load()
+        let optional: Set<String> = ["Live Drawing", "Pause Recording", "Class"]
+        func registered(_ settings: AppSettings) -> Set<String> {
+            optional.intersection(HotkeyConflicts.registeredShortcuts(app: settings).map(\.name))
+        }
+        try expect(registered(settings).isEmpty, "They are off until the teacher chooses a shortcut")
+        let modifiers = NSEvent.ModifierFlags([.control, .option]).rawValue
+        settings.liveInkHotKeyCode = 2; settings.liveInkHotKeyModifiers = modifiers
+        settings.pauseRecordHotKeyCode = 35; settings.pauseRecordHotKeyModifiers = modifiers
+        settings.classSessionHotKeyCode = 8; settings.classSessionHotKeyModifiers = modifiers
+        store.save(settings)
+        let saved = store.load()
+        try expect(saved == settings && registered(saved) == optional, "Chosen shortcuts should be saved and registered")
+        try expect(HotkeyConflicts.conflict(keyCode: 35, modifiers: modifiers, app: saved) == "Pause Recording", "And they count as taken")
     }
 
     private static func testPenMemory() throws {

@@ -4,14 +4,16 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 enum WhiteboardTool: String, CaseIterable, Sendable {
-    case pen, highlighter, laser, eraser
-    case line, arrow, rectangle, text
+    case pen, highlighter, laser, eraser, move
+    case line, arrow, rectangle, ellipse, text
 
     /// The drawing tools on the bar; shapes and text sit in one menu.
     static let barTools: [WhiteboardTool] = [.pen, .highlighter, .laser]
-    static let shapeTools: [WhiteboardTool] = [.line, .arrow, .rectangle, .text]
+    static let shapeTools: [WhiteboardTool] = [.line, .arrow, .rectangle, .ellipse, .text]
 
     var isShape: Bool { Self.shapeTools.contains(self) }
+    /// Whether colour and width mean anything to the tool.
+    var usesColor: Bool { self != .eraser && self != .laser && self != .move }
 
     var title: String {
         switch self {
@@ -19,9 +21,11 @@ enum WhiteboardTool: String, CaseIterable, Sendable {
         case .highlighter: return L10n.t("Highlighter", "螢光筆")
         case .laser: return L10n.t("Laser Pointer", "雷射筆")
         case .eraser: return L10n.t("Eraser", "橡皮擦")
+        case .move: return L10n.t("Move", "移動")
         case .line: return L10n.t("Line", "直線")
         case .arrow: return L10n.t("Arrow", "箭頭")
         case .rectangle: return L10n.t("Box", "方框")
+        case .ellipse: return L10n.t("Ellipse", "圓形")
         case .text: return L10n.t("Text", "文字")
         }
     }
@@ -32,9 +36,11 @@ enum WhiteboardTool: String, CaseIterable, Sendable {
         case .highlighter: return "highlighter"
         case .laser: return "wand.and.rays"
         case .eraser: return "eraser"
+        case .move: return "hand.draw"
         case .line: return "line.diagonal"
         case .arrow: return "arrow.up.right"
         case .rectangle: return "rectangle"
+        case .ellipse: return "circle"
         case .text: return "textformat"
         }
     }
@@ -45,7 +51,9 @@ enum WhiteboardTool: String, CaseIterable, Sendable {
         case .highlighter: return "H"
         case .laser: return "L"
         case .eraser: return "E"
+        case .move: return "V"
         case .arrow: return "A"
+        case .ellipse: return "O"
         case .text: return "T"
         default: return nil
         }
@@ -56,6 +64,7 @@ enum WhiteboardTool: String, CaseIterable, Sendable {
         case .line: return .line
         case .arrow: return .arrow
         case .rectangle: return .rectangle
+        case .ellipse: return .ellipse
         case .text: return .text
         default: return .free
         }
@@ -69,7 +78,12 @@ final class WhiteboardModel: ObservableObject {
     @Published var color: WhiteboardColor = WhiteboardColor.palette[0]
     @Published var width: Double = 4
     @Published private(set) var canUndo = false
+    @Published private(set) var canRedo = false
     private var undoStack: [WhiteboardDocument] = []
+    /// What Undo took back, until something new is drawn.
+    private var redoStack: [WhiteboardDocument] = []
+    /// What the last checkpoint dropped, in case nothing changed after all.
+    private var droppedRedo: [WhiteboardDocument] = []
 
     static let widths: [Double] = [2, 4, 8, 12]
 
@@ -80,7 +94,9 @@ final class WhiteboardModel: ObservableObject {
     func checkpoint() {
         undoStack.append(document)
         if undoStack.count > 100 { undoStack.removeFirst() }
-        if !canUndo { canUndo = true }
+        droppedRedo = redoStack
+        redoStack = []
+        updateHistory()
     }
 
     /// Drops the checkpoint taken for a gesture that changed nothing (an eraser
@@ -88,7 +104,14 @@ final class WhiteboardModel: ObservableObject {
     func discardCheckpointIfUnchanged() {
         guard let last = undoStack.last, last == document else { return }
         undoStack.removeLast()
-        canUndo = !undoStack.isEmpty
+        redoStack = droppedRedo
+        droppedRedo = []
+        updateHistory()
+    }
+
+    private func updateHistory() {
+        if canUndo == undoStack.isEmpty { canUndo = !undoStack.isEmpty }
+        if canRedo == redoStack.isEmpty { canRedo = !redoStack.isEmpty }
     }
 
     /// Erases around `point`. Touching nothing publishes nothing, so moving the
@@ -101,8 +124,16 @@ final class WhiteboardModel: ObservableObject {
 
     func undo() {
         guard let last = undoStack.popLast() else { return }
+        redoStack.append(document)
         document = last
-        canUndo = !undoStack.isEmpty
+        updateHistory()
+    }
+
+    func redo() {
+        guard let next = redoStack.popLast() else { return }
+        undoStack.append(document)
+        document = next
+        updateHistory()
     }
 }
 
@@ -111,14 +142,9 @@ final class WhiteboardModel: ObservableObject {
 @MainActor
 final class WhiteboardInkView: NSView {
     var stroke: WhiteboardStroke?
-    /// Points with the time they were drawn. They fade and are never saved.
-    var laserTrails: [[(point: CGPoint, time: TimeInterval)]] = []
+    var laser = LaserTrail()
     /// The page's place in this view; canvas points are scaled into it.
     var pageRect: CGRect = .zero { didSet { if pageRect != oldValue { needsDisplay = true } } }
-
-    static let laserLife: TimeInterval = 1.2
-    static let laserWidth: CGFloat = 6
-    static let laserGlow: CGFloat = 16
 
     override var isFlipped: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
@@ -132,17 +158,8 @@ final class WhiteboardInkView: NSView {
                                width: canvas.width * scale, height: canvas.height * scale).insetBy(dx: -2, dy: -2))
     }
 
-    /// Everything the laser covers right now, in canvas coordinates.
-    var laserRect: CGRect {
-        var box = CGRect.null
-        for trail in laserTrails {
-            for (point, _) in trail { box = box.union(CGRect(origin: point, size: .zero)) }
-        }
-        return box.isNull ? box : box.insetBy(dx: -Self.laserGlow, dy: -Self.laserGlow)
-    }
-
     override func draw(_ dirtyRect: NSRect) {
-        guard stroke != nil || !laserTrails.isEmpty, let context = NSGraphicsContext.current?.cgContext else { return }
+        guard stroke != nil || !laser.isEmpty, let context = NSGraphicsContext.current?.cgContext else { return }
         context.saveGState()
         context.clip(to: pageRect)
         context.translateBy(x: pageRect.minX, y: pageRect.minY)
@@ -150,33 +167,8 @@ final class WhiteboardInkView: NSView {
         context.setLineCap(.round)
         context.setLineJoin(.round)
         if let stroke { WhiteboardRenderer.stroke(stroke, in: context) }
-        drawLaser(in: context)
+        laser.draw(in: context, now: ProcessInfo.processInfo.systemUptime)
         context.restoreGState()
-    }
-
-    /// A comet tail: the trail thins out with age. It is painted in one solid
-    /// colour and blended as a whole, so joints between segments don't show.
-    private func drawLaser(in context: CGContext) {
-        guard !laserTrails.isEmpty else { return }
-        let now = ProcessInfo.processInfo.systemUptime
-        context.setStrokeColor(CGColor(red: 1, green: 0.15, blue: 0.2, alpha: 1))
-        for (width, alpha) in [(Self.laserGlow, 0.35), (Self.laserWidth, 1.0)] {
-            context.saveGState()
-            context.setAlpha(alpha)
-            context.beginTransparencyLayer(in: laserRect, auxiliaryInfo: nil)
-            for trail in laserTrails {
-                guard var previous = trail.first?.point else { continue }
-                for (point, time) in trail {
-                    let left = CGFloat(max(0, 1 - (now - time) / Self.laserLife))
-                    context.setLineWidth(max(0.5, width * left))
-                    // A lone point still shows as a dot.
-                    context.strokeLineSegments(between: [previous, previous == point ? CGPoint(x: point.x + 0.1, y: point.y) : point])
-                    previous = point
-                }
-            }
-            context.endTransparencyLayer()
-            context.restoreGState()
-        }
     }
 }
 
@@ -201,7 +193,9 @@ final class WhiteboardCanvasView: NSView, NSTextFieldDelegate {
     private(set) var fullPageDraws = 0
 
     private var laserLink: CADisplayLink?
-    private var laserPressed = false
+
+    /// The stroke being moved: its place on the page, and where it was grabbed.
+    private var moving: (index: Int, stroke: WhiteboardStroke, grab: CGPoint)?
 
     /// The text box being typed into, and where (canvas coordinates).
     private var textField: NSTextField?
@@ -315,7 +309,10 @@ final class WhiteboardCanvasView: NSView, NSTextFieldDelegate {
         context.saveGState()
         context.addPath(CGPath(roundedRect: rect, cornerWidth: 6, cornerHeight: 6, transform: nil))
         context.clip()
-        if let image = pageImage(model.document.currentPage,
+        var page = model.document.currentPage
+        // The stroke being moved is drawn on the layer above.
+        if let moving, page.strokes.indices.contains(moving.index) { page.strokes.remove(at: moving.index) }
+        if let image = pageImage(page,
                                  pixelSize: CGSize(width: rect.width * backing, height: rect.height * backing)) {
             // The bitmap is upright; flip locally because this view is flipped.
             context.saveGState()
@@ -345,23 +342,15 @@ final class WhiteboardCanvasView: NSView, NSTextFieldDelegate {
     private func stopLaser() {
         laserLink?.invalidate()
         laserLink = nil
-        laserPressed = false
-        ink.laserTrails = []
+        ink.laser.clear()
         ink.needsDisplay = true
     }
 
     @objc private func laserTick(_ link: CADisplayLink) {
-        let now = ProcessInfo.processInfo.systemUptime
-        let before = ink.laserRect
-        // While the button is held the dot stays under the pointer.
-        if laserPressed, let last = ink.laserTrails.indices.last, let point = ink.laserTrails[last].indices.last {
-            ink.laserTrails[last][point].time = now
-        }
-        ink.laserTrails = ink.laserTrails
-            .map { trail in trail.filter { now - $0.time < WhiteboardInkView.laserLife } }
-            .filter { !$0.isEmpty }
-        ink.invalidate(before.union(ink.laserRect))
-        if ink.laserTrails.isEmpty { stopLaser() }
+        let before = ink.laser.rect
+        ink.laser.fade(now: ProcessInfo.processInfo.systemUptime)
+        ink.invalidate(before.union(ink.laser.rect))
+        if ink.laser.isEmpty { stopLaser() }
     }
 
     override func viewDidMoveToWindow() {
@@ -441,13 +430,20 @@ final class WhiteboardCanvasView: NSView, NSTextFieldDelegate {
         let point = canvasPoint(event)
         switch model.tool {
         case .laser:
-            ink.laserTrails.append([(point, ProcessInfo.processInfo.systemUptime)])
-            laserPressed = true
+            ink.laser.begin(at: point, now: ProcessInfo.processInfo.systemUptime)
             setGestureActive(true)
             startLaser()
             return
         case .text:
             beginText(at: point)
+            return
+        case .move:
+            guard let index = model.document.currentPage.topStroke(at: point) else { return }
+            let stroke = model.document.currentPage.strokes[index]
+            moving = (index, stroke, point)
+            setActiveStroke(stroke, changed: stroke.paintedRect)
+            needsDisplay = true
+            NSCursor.closedHand.set()
             return
         default:
             break
@@ -457,7 +453,7 @@ final class WhiteboardCanvasView: NSView, NSTextFieldDelegate {
         switch model.tool {
         case .eraser:
             erase(at: point)
-        case .line, .arrow, .rectangle:
+        case .line, .arrow, .rectangle, .ellipse:
             setActiveStroke(WhiteboardStroke(points: [point, point], color: model.color, width: model.width,
                                              isHighlighter: false, kind: model.tool.strokeKind), changed: .null)
         case .pen, .highlighter:
@@ -466,7 +462,7 @@ final class WhiteboardCanvasView: NSView, NSTextFieldDelegate {
                                           width: highlighter ? max(16, model.width * 4) : model.width,
                                           isHighlighter: highlighter)
             setActiveStroke(stroke, changed: stroke.paintedRect)
-        case .laser, .text:
+        case .laser, .text, .move:
             break
         }
     }
@@ -477,8 +473,12 @@ final class WhiteboardCanvasView: NSView, NSTextFieldDelegate {
         if model.tool == .eraser {
             erase(at: point)
         } else if model.tool == .laser {
-            guard laserPressed, let last = ink.laserTrails.indices.last else { return }
-            ink.laserTrails[last].append((point, ProcessInfo.processInfo.systemUptime))
+            guard ink.laser.isHeld else { return }
+            ink.laser.add(point, now: ProcessInfo.processInfo.systemUptime)
+        } else if let moving {
+            let before = ink.stroke?.paintedRect ?? .null
+            let moved = moving.stroke.moved(from: moving.grab, to: point)
+            setActiveStroke(moved, changed: before.union(moved.paintedRect))
         } else if var stroke = ink.stroke {
             // Let go of the drawn copy so adding a point doesn't duplicate them all.
             ink.stroke = nil
@@ -498,6 +498,23 @@ final class WhiteboardCanvasView: NSView, NSTextFieldDelegate {
         }
     }
 
+    private func finishMoving(_ index: Int) {
+        moving = nil
+        window?.invalidateCursorRects(for: self)
+        guard let model, let stroke = ink.stroke else { return }
+        setActiveStroke(nil, changed: stroke.paintedRect)
+        needsDisplay = true
+        guard model.document.currentPage.strokes.indices.contains(index),
+              model.document.currentPage.strokes[index] != stroke else { return }
+        model.checkpoint()
+        model.document.currentPage.strokes[index] = stroke
+        onChange?()
+    }
+
+    override func resetCursorRects() {
+        if model?.tool == .move { addCursorRect(pageRect, cursor: .openHand) }
+    }
+
     private func erase(at point: CGPoint) {
         if model?.erase(at: point, radius: Self.eraserRadius) == true { needsDisplay = true }
     }
@@ -505,11 +522,15 @@ final class WhiteboardCanvasView: NSView, NSTextFieldDelegate {
     override func mouseUp(with event: NSEvent) {
         setGestureActive(false)
         guard let model else { return }
-        if laserPressed {
-            laserPressed = false
+        if ink.laser.isHeld {
+            ink.laser.isHeld = false
             return
         }
-        guard model.tool != .laser, model.tool != .text else { return }
+        if let moving {
+            finishMoving(moving.index)
+            return
+        }
+        guard model.tool != .laser, model.tool != .text, model.tool != .move else { return }
         if let stroke = ink.stroke {
             let first = stroke.points.first ?? .zero, last = stroke.points.last ?? .zero
             // A shape needs a real drag; a click without one adds nothing.
@@ -531,6 +552,8 @@ final class WhiteboardCanvasView: NSView, NSTextFieldDelegate {
         guard let model, event.modifierFlags.isDisjoint(with: [.command, .control, .option]) else {
             return super.keyDown(with: event)
         }
+        // Not while a stroke is on its way: another page would get it.
+        guard moving == nil, ink.stroke == nil else { return }
         switch Int(event.keyCode) {
         case 123: model.document.go(-1)            // ←
         case 124: model.document.go(1)             // →
@@ -538,7 +561,9 @@ final class WhiteboardCanvasView: NSView, NSTextFieldDelegate {
         case 4: model.tool = .highlighter          // H
         case 37: model.tool = .laser               // L
         case 14: model.tool = .eraser              // E
+        case 9: model.tool = .move                 // V
         case 0: model.tool = .arrow                // A
+        case 31: model.tool = .ellipse             // O
         case 17: model.tool = .text                // T
         default:
             super.keyDown(with: event)
@@ -563,6 +588,7 @@ struct WhiteboardCanvas: NSViewRepresentable {
     func updateNSView(_ view: WhiteboardCanvasView, context: Context) {
         view.model = model
         view.needsDisplay = true
+        view.window?.invalidateCursorRects(for: view)
     }
 }
 
@@ -633,6 +659,7 @@ struct WhiteboardView: View {
             }
             shapesMenu.staggered(3)
             toolButton(.eraser, index: 4)
+            toolButton(.move, index: 5)
 
             ChromeDivider()
 
@@ -641,7 +668,7 @@ struct WhiteboardView: View {
                     swatch(color, index: index)
                 }
             }
-            .opacity(model.tool == .eraser || model.tool == .laser ? 0.45 : 1)
+            .opacity(model.tool.usesColor ? 1 : 0.45)
 
             ChromeDivider()
 
@@ -656,6 +683,13 @@ struct WhiteboardView: View {
                 .disabled(!model.canUndo)
                 .help(L10n.t("Undo (⌘Z)", "復原（⌘Z）"))
                 .accessibilityLabel(L10n.t("Undo", "復原"))
+                .staggered(14)
+            Button { model.redo(); onChange() } label: { Image(systemName: "arrow.uturn.forward") }
+                .buttonStyle(ChromeIconButtonStyle())
+                .keyboardShortcut("z", modifiers: [.command, .shift])
+                .disabled(!model.canRedo)
+                .help(L10n.t("Redo (⇧⌘Z)", "重做（⇧⌘Z）"))
+                .accessibilityLabel(L10n.t("Redo", "重做"))
                 .staggered(14)
             Button(action: onInsertScreenshot) { Image(systemName: "camera.viewfinder") }
                 .buttonStyle(ChromeIconButtonStyle())
@@ -689,10 +723,10 @@ struct WhiteboardView: View {
     }
 
     private func swatch(_ color: WhiteboardColor, index: Int) -> some View {
-        let selected = model.color == color && model.tool != .eraser && model.tool != .laser
+        let selected = model.color == color && model.tool.usesColor
         return Button {
             model.color = color
-            if model.tool == .eraser || model.tool == .laser { model.tool = .pen }
+            if !model.tool.usesColor { model.tool = .pen }
         } label: {
             Circle()
                 .fill(Color(cgColor: color.cgColor))
@@ -715,7 +749,7 @@ struct WhiteboardView: View {
             ForEach(WhiteboardModel.widths, id: \.self) { width in
                 Button {
                     model.width = width
-                    if model.tool == .eraser || model.tool == .laser { model.tool = .pen }
+                    if !model.tool.usesColor { model.tool = .pen }
                 } label: {
                     if model.width == width {
                         Label(Self.widthTitle(width), systemImage: "checkmark")
@@ -806,6 +840,11 @@ struct WhiteboardView: View {
                 .help(L10n.t("New Page", "新增頁面"))
                 .accessibilityLabel(L10n.t("New Page", "新增頁面"))
             Menu {
+                Button {
+                    model.checkpoint(); model.document.duplicateCurrentPage(); onChange()
+                } label: {
+                    Label(L10n.t("Duplicate Page", "複製本頁"), systemImage: "plus.square.on.square")
+                }
                 Button {
                     model.checkpoint()
                     model.document.currentPage.strokes = []

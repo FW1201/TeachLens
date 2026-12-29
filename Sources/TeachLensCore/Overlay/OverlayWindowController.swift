@@ -108,6 +108,7 @@ final class OverlayWindowController {
         case .tool(let tool):
             canvasView.startDrawing()
             commandSink(.setTool(tool))
+        case .laser: break
         case .color(let color): commandSink(.setColor(color))
         case .width(let width): commandSink(.setPenWidth(width))
         case .undo: commandSink(.undo)

@@ -355,3 +355,51 @@ final class AnnotationController {
         }
     }
 }
+
+// MARK: - The teacher's pen
+
+extension AnnotationController {
+    /// Commands about the pen and the drawing; others are ignored.
+    func apply(_ command: AppCommand) {
+        switch command {
+        case .setTool(let tool): currentTool = tool
+        case .setColor(let color):
+            currentStyle.color = color
+            currentStyle.alpha = 1
+        case .setHighlightColor(let color):
+            currentStyle.color = color
+            currentStyle.alpha = AnnotationStyle.highlightAlpha
+        case .increasePenWidth: currentStyle.rootWidth += 1
+        case .decreasePenWidth: currentStyle.rootWidth = max(1, currentStyle.rootWidth - 1)
+        case .setPenWidth(let width): currentStyle.rootWidth = max(1, width)
+        case .undo: undo()
+        case .clear: clear()
+        default: break
+        }
+    }
+
+    /// Clears the drawing and picks up the pen the teacher used last.
+    func takeUpPen(_ settings: AppSettings) {
+        reset()
+        let memory = PenMemory.load()
+        currentTool = memory.tool
+        currentStyle.color = memory.color
+        currentStyle.rootWidth = settings.rootPenWidth
+        typingFontName = settings.typingFontName
+        typingFontSize = settings.typingFontSize
+    }
+
+    func putDownPen(_ store: SettingsStore) {
+        var memory = PenMemory.load()
+        let before = memory
+        if currentTool != .text { memory.tool = currentTool }
+        // Shift + a colour marks one thing; the pen keeps its own colour.
+        if currentStyle.alpha == 1 { memory.color = currentStyle.color }
+        if memory != before { memory.save() }
+        var settings = store.load()
+        if settings.rootPenWidth != currentStyle.rootWidth {
+            settings.rootPenWidth = currentStyle.rootWidth
+            store.save(settings)
+        }
+    }
+}

@@ -68,10 +68,12 @@ final class ShortcutCard {
             "DemoType": "自動打字", "DemoType Reset": "自動打字回上一段", "Show Keystrokes": "按鍵顯示",
             "Spotlight": "聚光燈", "Live Captions": "即時字幕", "Whiteboard": "白板",
             "Hide Overlays": "隱藏所有畫面提示", "Class Countdown": "課堂倒數",
+            "Live Drawing": "即時標註", "Pause Recording": "暫停／繼續錄影", "Class": "開始上課／下課",
         ]
         let english = [
             "OCR Snip": "Text Recognition", "DemoMirror": "Mirror Screen", "DemoMirror Region": "Mirror Region",
             "DemoMirror Window": "Mirror Window", "DemoType": "Auto Typing", "DemoType Reset": "Auto Typing: Back One",
+            "Live Drawing": "Draw on Live Screen", "Pause Recording": "Pause/Resume Recording", "Class": "Start/End Class",
         ]
         return L10n.isChinese ? (names[name] ?? name) : (english[name] ?? name)
     }

@@ -57,6 +57,10 @@ final class AppController: NSObject {
         modeCoordinator.handle(.activateDrawWithoutZoom)
     }
 
+    @objc func toggleLiveInk() {
+        modeCoordinator.handle(.toggleLiveInk)
+    }
+
     @objc func activateLiveZoom() {
         modeCoordinator.handle(.activateLiveZoom)
     }

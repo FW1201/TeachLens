@@ -54,6 +54,9 @@ enum HotkeyConflicts {
         add("Whiteboard", app.whiteboardHotKeyCode, app.whiteboardHotKeyModifiers, .toggleWhiteboard)
         add("Class Countdown", app.countdownHotKeyCode, app.countdownHotKeyModifiers, .toggleCountdown)
         add("Hide Overlays", app.hideOverlaysHotKeyCode, app.hideOverlaysHotKeyModifiers, .toggleHideOverlays)
+        add("Live Drawing", app.liveInkHotKeyCode, app.liveInkHotKeyModifiers, .toggleLiveInk)
+        add("Pause Recording", app.pauseRecordHotKeyCode, app.pauseRecordHotKeyModifiers, .togglePauseRecording)
+        add("Class", app.classSessionHotKeyCode, app.classSessionHotKeyModifiers, .toggleClass)
         return list
     }
 

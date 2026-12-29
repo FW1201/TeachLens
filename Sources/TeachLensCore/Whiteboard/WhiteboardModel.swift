@@ -53,7 +53,7 @@ struct WhiteboardColor: Codable, Equatable, Sendable {
 /// What a stroke draws. `free` is a hand-drawn line; the shapes use the first
 /// and last point; text draws `text` at the first point.
 enum WhiteboardStrokeKind: String, Codable, Sendable {
-    case free, line, arrow, rectangle, text
+    case free, line, arrow, rectangle, ellipse, text
 }
 
 struct WhiteboardStroke: Codable, Equatable, Sendable {
@@ -110,6 +110,12 @@ struct WhiteboardStroke: Codable, Equatable, Sendable {
             return kind == .free ? points : [first, last]
         case .rectangle:
             return [first, CGPoint(x: last.x, y: first.y), last, CGPoint(x: first.x, y: last.y), first]
+        case .ellipse:
+            let center = CGPoint(x: (first.x + last.x) / 2, y: (first.y + last.y) / 2)
+            return (0...48).map { step in
+                let angle = CGFloat(step) / 48 * 2 * .pi
+                return CGPoint(x: center.x + cos(angle) * (last.x - first.x) / 2, y: center.y + sin(angle) * (last.y - first.y) / 2)
+            }
         case .text:
             let size = WhiteboardRenderer.textSize(self)
             let r = CGRect(origin: first, size: size)
@@ -117,6 +123,26 @@ struct WhiteboardStroke: Codable, Equatable, Sendable {
                     CGPoint(x: r.minX, y: r.maxY), CGPoint(x: r.minX, y: r.minY),
                     CGPoint(x: r.maxX, y: r.maxY)]
         }
+    }
+}
+
+extension WhiteboardStroke {
+    /// The stroke after dragging it by the point where it was grabbed. That
+    /// point stays on the page, so the stroke can always be grabbed again.
+    func moved(from grab: CGPoint, to point: CGPoint) -> WhiteboardStroke {
+        let page = CGRect(origin: .zero, size: WhiteboardDocument.canvasSize)
+        let target = CGPoint(x: min(max(point.x, page.minX), page.maxX), y: min(max(point.y, page.minY), page.maxY))
+        var stroke = self
+        stroke.points = points.map { CGPoint(x: $0.x + target.x - grab.x, y: $0.y + target.y - grab.y) }
+        return stroke
+    }
+
+    /// The inside of a closed shape or of a line of text.
+    fileprivate var insideRect: CGRect? {
+        guard kind == .rectangle || kind == .ellipse || kind == .text else { return nil }
+        let outline = hitOutline
+        guard let first = outline.first else { return nil }
+        return outline.reduce(CGRect(origin: first, size: .zero)) { $0.union(CGRect(origin: $1, size: .zero)) }
     }
 }
 
@@ -130,6 +156,18 @@ struct WhiteboardPage: Codable, Equatable, Sendable {
 }
 
 extension WhiteboardPage {
+    /// How close to a line the pointer has to be to grab it.
+    static let grabRadius: Double = 12
+
+    /// The stroke to move from `point`: the topmost line or text there, or else
+    /// the topmost shape around it.
+    func topStroke(at point: CGPoint) -> Int? {
+        strokes.lastIndex { stroke in
+            WhiteboardDocument.distance(from: point, to: stroke.hitOutline) <= Self.grabRadius + stroke.width / 2
+                || (stroke.kind == .text && stroke.insideRect?.contains(point) == true)
+        } ?? strokes.lastIndex { $0.insideRect?.contains(point) == true }
+    }
+
     /// The chosen colour, unless it would vanish on this background.
     func readable(_ color: WhiteboardColor) -> WhiteboardColor {
         let black = WhiteboardColor.palette[0], white = WhiteboardColor.palette[WhiteboardColor.palette.count - 1]
@@ -190,6 +228,12 @@ struct WhiteboardDocument: Codable, Equatable, Sendable {
             y += lineHeight
         }
         return lines.count <= Self.maxTextLines
+    }
+
+    /// A copy right after the current page, to try a second solution on.
+    mutating func duplicateCurrentPage() {
+        pages.insert(currentPage, at: currentIndex + 1)
+        currentIndex += 1
     }
 
     mutating func deleteCurrentPage() {
@@ -350,6 +394,9 @@ enum WhiteboardRenderer {
             context.addRect(CGRect(x: min(first.x, last.x), y: min(first.y, last.y),
                                    width: abs(last.x - first.x), height: abs(last.y - first.y)))
             context.strokePath()
+        case .ellipse:
+            context.strokeEllipse(in: CGRect(x: min(first.x, last.x), y: min(first.y, last.y),
+                                             width: abs(last.x - first.x), height: abs(last.y - first.y)))
         case .text:
             drawText(stroke, in: context, color: color)
         }

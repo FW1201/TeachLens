@@ -206,7 +206,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             self.onboarding = onboarding
         }
         let classSession = ClassSession(courseModes: courseModeController, testCenter: testCenter)
-        classSession.onChange = { [weak self] inClass in self?.classStateChanged(inClass) }
+        classSession.onChange = { [weak self, weak modeCoordinator] inClass in
+            self?.classStateChanged(inClass)
+            if !inClass { modeCoordinator?.liveInk.stop() }
+        }
+        modeCoordinator.onToggleClass = { [weak classSession] in classSession?.toggle() }
         classSession.onRecordChange = { [weak self] in self?.updateClassRecordItem() }
         classSession.openCheck = { [weak self] in self?.appController?.openSettingsPane("Check") }
         classSession.isRecording = { [weak self] in self?.isRecording ?? false }
@@ -645,6 +649,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             StatusMenuEntry(title: L10n.t("Settings…", "設定…"), action: #selector(AppController.showSettings), keyEquivalent: ",", symbol: "gearshape"),
             .separator,
             StatusMenuEntry(title: L10n.t("Draw", "畫筆"), action: #selector(AppController.activateDrawWithoutZoom), keyEquivalent: "", symbol: "pencil.tip", shortcut: "Draw"),
+            StatusMenuEntry(title: L10n.t("Draw on Live Screen", "即時標註"), action: #selector(AppController.toggleLiveInk), keyEquivalent: "", symbol: "scribble.variable", shortcut: "Live Drawing"),
             StatusMenuEntry(title: L10n.t("Static Zoom", "靜態放大"), action: #selector(AppController.activateStaticZoom), keyEquivalent: "", symbol: "plus.magnifyingglass", shortcut: "Static Zoom"),
             StatusMenuEntry(title: L10n.t("Live Zoom", "即時放大"), action: #selector(AppController.activateLiveZoom), keyEquivalent: "", symbol: "dot.viewfinder", shortcut: "Live Zoom"),
             StatusMenuEntry(title: L10n.t("Screenshot", "截圖"), action: #selector(AppController.captureRegion), keyEquivalent: "", symbol: "camera.viewfinder", shortcut: "Snip"),
@@ -710,6 +715,7 @@ extension AppDelegate: NSMenuDelegate {
             uniquingKeysWith: { first, _ in first })
         for (item, name) in toolShortcuts {
             item.badge = keys[name].map { NSMenuItemBadge(string: $0) }
+            if item.action == #selector(AppController.toggleLiveInk) { item.state = LiveInk.isShowing ? .on : .off }
         }
     }
 }

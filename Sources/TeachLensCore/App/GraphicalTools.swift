@@ -94,7 +94,7 @@ enum ToolbarSize: String, CaseIterable, Identifiable, Sendable {
 /// ones (six by default) and keeps the rest in "More".
 enum ToolbarTool: String, CaseIterable, Identifiable, Sendable {
     // Listed from the launcher upward.
-    case courseModes, keystrokes, spotlight, zoom, draw, whiteboard, captions, breakTimer, screenshot, clipboard, record
+    case courseModes, keystrokes, spotlight, zoom, draw, liveDraw, whiteboard, captions, breakTimer, screenshot, clipboard, record
 
     var id: String { rawValue }
 
@@ -107,6 +107,7 @@ enum ToolbarTool: String, CaseIterable, Identifiable, Sendable {
         case .spotlight: return L10n.t("Spotlight", "聚光燈")
         case .zoom: return L10n.t("Zoom", "放大")
         case .draw: return L10n.t("Draw", "畫筆")
+        case .liveDraw: return L10n.t("Draw on Live Screen", "即時標註")
         case .whiteboard: return L10n.t("Whiteboard", "白板")
         case .captions: return L10n.t("Captions", "字幕")
         case .breakTimer: return L10n.t("Timers", "計時")
@@ -123,6 +124,7 @@ enum ToolbarTool: String, CaseIterable, Identifiable, Sendable {
         case .spotlight: return "lightbulb"
         case .zoom: return "magnifyingglass"
         case .draw: return "pencil.tip"
+        case .liveDraw: return "scribble.variable"
         case .whiteboard: return "rectangle.and.pencil.and.ellipsis"
         case .captions: return "captions.bubble"
         case .breakTimer: return "timer"
@@ -139,6 +141,7 @@ enum ToolbarTool: String, CaseIterable, Identifiable, Sendable {
         case .spotlight: return .yellow
         case .captions: return .purple
         case .whiteboard: return .green
+        case .liveDraw: return .orange
         case .record: return .red
         default: return .gray
         }
@@ -292,6 +295,7 @@ final class GraphicalTools: ObservableObject {
         case .captions: return text(teaching.captions.settings.toggleKeyCode, teaching.captions.settings.toggleModifiers)
         case .zoom: return text(app.hotKeyCode, app.hotKeyModifiers)
         case .draw: return text(app.drawHotKeyCode, app.drawHotKeyModifiers)
+        case .liveDraw: return text(app.liveInkHotKeyCode, app.liveInkHotKeyModifiers)
         case .breakTimer: return text(app.countdownHotKeyCode, app.countdownHotKeyModifiers)
         case .screenshot: return text(app.snipHotKeyCode, app.snipHotKeyModifiers)
         case .record: return text(app.recordHotKeyCode, app.recordHotKeyModifiers)
@@ -525,6 +529,7 @@ final class GraphicalTools: ObservableObject {
         if teaching.spotlight.isShowing { active.insert(.spotlight) }
         if teaching.captions.isShowing { active.insert(.captions) }
         if teaching.whiteboard.isVisible { active.insert(.whiteboard) }
+        if LiveInk.isShowing { active.insert(.liveDraw) }
         if recording { active.insert(.record) }
         if active != activeTools { activeTools = active }
         let modeID = teaching.courseModes.currentModeID
@@ -621,6 +626,8 @@ private struct GraphicalToolsView: View {
             toggleButton(tool, .toggleWhiteboard)
         case .draw:
             actionButton(tool, .activateDrawWithoutZoom)
+        case .liveDraw:
+            toggleButton(tool, .toggleLiveInk, keepsOpen: false)
         case .breakTimer:
             menu(tool) { timerItems }
         case .zoom:
@@ -740,6 +747,7 @@ private struct GraphicalToolsView: View {
         case .captions: item(tool.title, tool.symbol, .toggleCaptions)
         case .whiteboard: item(tool.title, tool.symbol, .toggleWhiteboard)
         case .draw: item(tool.title, tool.symbol, .activateDrawWithoutZoom)
+        case .liveDraw: item(tool.title, tool.symbol, .toggleLiveInk)
         case .breakTimer:
             Menu { timerItems } label: { Label(tool.title, systemImage: tool.symbol) }
         }
@@ -794,10 +802,10 @@ private struct GraphicalToolsView: View {
 
     // MARK: Building blocks
 
-    private func toggleButton(_ tool: ToolbarTool, _ command: AppCommand) -> some View {
+    private func toggleButton(_ tool: ToolbarTool, _ command: AppCommand, keepsOpen: Bool = true) -> some View {
         let on = tools.activeTools.contains(tool)
         let state = on ? L10n.t("On", "開啟") : L10n.t("Off", "關閉")
-        return Button { tools.run(command, keepsOpen: true) } label: { Image(systemName: tool.symbol) }
+        return Button { tools.run(command, keepsOpen: keepsOpen) } label: { Image(systemName: tool.symbol) }
             .buttonStyle(ChromeIconButtonStyle(isOn: on))
             .help(tools.help(for: tool, state: state))
             .accessibilityLabel(tool.title)

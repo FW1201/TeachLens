@@ -396,7 +396,7 @@ final class ZoomCanvasView: NSView {
             return
         }
 
-        let tool = gestureTool(for: event) ?? annotationController.currentTool
+        let tool = Self.gestureTool(for: event) ?? annotationController.currentTool
         let point = contentPoint(for: event)
         annotationController.setInsertionPoint(point)
         // 1.5 points on screen, whatever the zoom level.
@@ -628,41 +628,18 @@ final class ZoomCanvasView: NSView {
         let shift = event.modifierFlags.contains(.shift)
         let control = event.modifierFlags.contains(.control)
 
-        switch key {
-        case "r": commandSink(shift ? .setHighlightColor(.red) : .setColor(.red))
-        case "g": commandSink(shift ? .setHighlightColor(.green) : .setColor(.green))
-        case "b": commandSink(shift ? .setHighlightColor(.blue) : .setColor(.blue))
-        case "y": commandSink(shift ? .setHighlightColor(.yellow) : .setColor(.yellow))
-        case "o": commandSink(shift ? .setHighlightColor(.orange) : .setColor(.orange))
-        case "p": commandSink(shift ? .setHighlightColor(.pink) : .setColor(.pink))
-        case "w":
-            // Ctrl+W blanks the screen white as a sketch pad (matches the Draw
-            // tab help); Shift+W selects the white highlighter; plain W selects
-            // the white pen.
-            switch Self.whiteBlackKeyAction(control: control, shift: shift, isDrawingMode: isDrawingMode) {
-            case .blankScreen: toggleBlankScreen(.white)
-            case .highlightColor: commandSink(.setHighlightColor(.white))
-            case .penColor: commandSink(.setColor(.white))
-            }
-        case "k":
-            switch Self.whiteBlackKeyAction(control: control, shift: shift, isDrawingMode: isDrawingMode) {
-            case .blankScreen: toggleBlankScreen(.black)
-            case .highlightColor: commandSink(.setHighlightColor(.black))
-            case .penColor: commandSink(.setColor(.black))
-            }
-        case "f": commandSink(.setTool(.pen))
-        case "l": commandSink(.setTool(.line))
-        case "a": commandSink(.setTool(.arrow))
-        case "e":
-            // E erases all drawing, matching Windows ZoomIt.
-            commandSink(.clear)
-        case "h": commandSink(.setTool(.highlighter))
-        case "t":
+        if (key == "w" || key == "k"),
+           Self.whiteBlackKeyAction(control: control, shift: shift, isDrawingMode: isDrawingMode) == .blankScreen {
+            // Ctrl+W and Ctrl+K blank the screen as a sketch pad (matches the
+            // Draw tab help).
+            toggleBlankScreen(key == "w" ? .white : .black)
+        } else if key == "t" {
             // T enters typing mode left-justified; Shift+T right-justified.
-            commandSink(.toggleTyping(rightAligned: event.modifierFlags.contains(.shift)))
-        case "[": commandSink(.decreasePenWidth)
-        case "]": commandSink(.increasePenWidth)
-        default: return nil
+            commandSink(.toggleTyping(rightAligned: shift))
+        } else if let command = AppCommand.drawingKey(key, shift: shift) {
+            commandSink(command)
+        } else {
+            return nil
         }
 
         needsDisplay = true
@@ -708,7 +685,7 @@ final class ZoomCanvasView: NSView {
 
     /// Maps a held modifier (or Tab) at stroke start to a TeachLens shape gesture:
     /// Ctrl = rectangle, Shift = line, Ctrl+Shift = arrow, Tab = ellipse.
-    private func gestureTool(for event: NSEvent) -> AnnotationTool? {
+    static func gestureTool(for event: NSEvent) -> AnnotationTool? {
         let modifiers = event.modifierFlags
         let shift = modifiers.contains(.shift)
         let control = modifiers.contains(.control)
@@ -719,7 +696,7 @@ final class ZoomCanvasView: NSView {
         return nil
     }
 
-    private func tabKeyIsDown() -> Bool {
+    private static func tabKeyIsDown() -> Bool {
         // Query the live keyboard state so a missed key-up can never leave us
         // stuck in the ellipse gesture. 0x30 is the Tab virtual key code.
         CGEventSource.keyState(.combinedSessionState, key: 0x30)

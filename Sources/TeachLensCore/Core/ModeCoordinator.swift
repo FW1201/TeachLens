@@ -12,8 +12,14 @@ final class ModeCoordinator {
     private let userSelectedResourceAccess: UserSelectedResourceAccess
 
     private(set) var mode: AppMode = .idle {
-        didSet { notifyToolsVisibility() }
+        didSet {
+            notifyToolsVisibility()
+            // The picture just frozen already shows the live drawing.
+            if mode != .idle && mode != .recording { liveInk.stop() }
+        }
     }
+    /// Pen and laser pointer on the moving screen.
+    private(set) lazy var liveInk = LiveInk(settingsStore: settingsStore)
     var onToolsCaptureActivityChanged: ((Bool) -> Void)?
 
     private func notifyToolsVisibility() {
@@ -87,6 +93,7 @@ final class ModeCoordinator {
     var onToggleWhiteboard: (() -> Void)?
     var onToggleHideOverlays: (() -> Void)?
     var onToggleCountdown: (() -> Void)?
+    var onToggleClass: (() -> Void)?
 
     init(
         settingsStore: SettingsStore,
@@ -135,6 +142,12 @@ final class ModeCoordinator {
             } else {
                 activateDrawWithoutZoom()
             }
+        case .toggleLiveInk:
+            if (mode == .idle || mode == .recording) && !isActivating && !isSnipping {
+                liveInk.toggle()
+            } else {
+                NSSound.beep()
+            }
         case .zoomIn:
             zoomIn()
         case .zoomOutOrExit:
@@ -145,12 +158,6 @@ final class ModeCoordinator {
             } else {
                 animateExit()
             }
-        case .undo:
-            annotationController.undo()
-            overlayController.requestRedraw()
-        case .clear:
-            annotationController.clear()
-            overlayController.requestRedraw()
         case .snipRegion(let save):
             startSnip(action: save ? .saveImage : .copyImage)
         case .snipOcr:
@@ -163,6 +170,7 @@ final class ModeCoordinator {
             togglePanorama(save: save)
         #if !TEACHLENS_APP_STORE
         case .startDemoType:
+            liveInk.releaseKeyboard()
             demoTypeController.startOrStop()
         case .resetDemoType:
             demoTypeController.reset()
@@ -181,26 +189,14 @@ final class ModeCoordinator {
             onToggleHideOverlays?()
         case .toggleCountdown:
             onToggleCountdown?()
+        case .toggleClass:
+            onToggleClass?()
         case .toggleDemoMirror(let scope):
             demoMirrorController.toggle(scope: scope)
-        case .setTool(let tool):
-            annotationController.currentTool = tool
+        case .setTool, .setColor, .setHighlightColor, .increasePenWidth, .decreasePenWidth, .setPenWidth, .undo, .clear:
+            annotationController.apply(command)
             overlayController.refreshPalette()
-        case .setColor(let color):
-            annotationController.currentStyle.color = color
-            annotationController.currentStyle.alpha = 1
-            overlayController.refreshPalette()
-        case .setHighlightColor(let color):
-            // Shift+color: translucent highlighter of that color.
-            annotationController.currentStyle.color = color
-            annotationController.currentStyle.alpha = AnnotationStyle.highlightAlpha
-            overlayController.refreshPalette()
-        case .increasePenWidth:
-            setPenWidth(annotationController.currentStyle.rootWidth + 1)
-        case .decreasePenWidth:
-            setPenWidth(annotationController.currentStyle.rootWidth - 1)
-        case .setPenWidth(let width):
-            setPenWidth(width)
+            overlayController.requestRedraw()
         case .toggleTyping(let rightAligned):
             if mode == .typing {
                 mode = modeBeforeTyping
@@ -219,37 +215,6 @@ final class ModeCoordinator {
             annotationController.decreaseFontSize()
             saveCurrentTypingFontSize()
             overlayController.requestRedraw()
-        }
-    }
-
-    private func setPenWidth(_ width: CGFloat) {
-        annotationController.currentStyle.rootWidth = max(1, width)
-        overlayController.refreshPalette()
-    }
-
-    /// Clears the drawing and picks up the pen the teacher used last.
-    private func preparePen(_ settings: AppSettings) {
-        annotationController.reset()
-        let memory = PenMemory.load()
-        annotationController.currentTool = memory.tool
-        annotationController.currentStyle.color = memory.color
-        annotationController.currentStyle.rootWidth = settings.rootPenWidth
-        annotationController.typingFontName = settings.typingFontName
-        annotationController.typingFontSize = settings.typingFontSize
-    }
-
-    private func rememberPen() {
-        var memory = PenMemory.load()
-        let before = memory
-        let style = annotationController.currentStyle
-        if annotationController.currentTool != .text { memory.tool = annotationController.currentTool }
-        // Shift + a colour marks one thing; the pen keeps its own colour.
-        if style.alpha == 1 { memory.color = style.color }
-        if memory != before { memory.save() }
-        var settings = settingsStore.load()
-        if settings.rootPenWidth != style.rootWidth {
-            settings.rootPenWidth = style.rootWidth
-            settingsStore.save(settings)
         }
     }
 
@@ -282,7 +247,8 @@ final class ModeCoordinator {
                 let frame = try await captureService.captureDisplay(display)
                 let settings = settingsStore.load()
                 viewportController.configure(for: frame, initialZoom: settings.defaultZoomFactor)
-                preparePen(settings)
+                liveInk.rememberPen()
+                annotationController.takeUpPen(settings)
                 if settings.animateZoom {
                     // Start fully zoomed out so the overlay telescopes in to the
                     // target zoom, matching Windows ZoomIt.
@@ -330,7 +296,8 @@ final class ModeCoordinator {
                 let frame = try await captureService.captureDisplay(display)
                 let settings = settingsStore.load()
                 viewportController.configure(for: frame, initialZoom: settings.defaultZoomFactor)
-                preparePen(settings)
+                liveInk.rememberPen()
+                annotationController.takeUpPen(settings)
                 if settings.animateZoom {
                     viewportController.beginZoomInAnimation()
                 }
@@ -418,7 +385,8 @@ final class ModeCoordinator {
                 // Draw-without-zoom freezes the screen at 1x and goes straight
                 // into drawing mode; there is no magnification or animation.
                 viewportController.configure(for: frame, initialZoom: 1)
-                preparePen(settings)
+                liveInk.rememberPen()
+                annotationController.takeUpPen(settings)
                 overlayController.show(
                     frame: frame,
                     viewportController: viewportController,
@@ -503,7 +471,7 @@ final class ModeCoordinator {
         }
         stopLiveCapture()
         overlayController.close()
-        rememberPen()
+        annotationController.putDownPen(settingsStore)
         annotationController.reset()
         mode = .idle
         isExiting = false

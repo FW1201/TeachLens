@@ -203,8 +203,8 @@ struct WhiteboardSettingsPane: View {
                     }
                     .buttonStyle(.link)
                 }
-                Text(L10n.t("Keys in the whiteboard: P pen · H highlighter · E eraser · ← → pages · ⌘Z undo · ⌘V paste a picture or text.",
-                            "白板中的按鍵：P 畫筆 · H 螢光筆 · E 橡皮擦 · ← → 換頁 · ⌘Z 復原 · ⌘V 貼上圖片或文字。"))
+                Text(L10n.t("Keys in the whiteboard: P pen · H highlighter · L laser · E eraser · V move · A arrow · O ellipse · T text · ← → pages · ⌘Z undo · ⇧⌘Z redo · ⌘V paste a picture or text.",
+                            "白板中的按鍵：P 畫筆 · H 螢光筆 · L 雷射筆 · E 橡皮擦 · V 移動 · A 箭頭 · O 圓形 · T 文字 · ← → 換頁 · ⌘Z 復原 · ⇧⌘Z 重做 · ⌘V 貼上圖片或文字。"))
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
