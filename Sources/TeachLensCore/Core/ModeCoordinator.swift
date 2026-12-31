@@ -113,6 +113,9 @@ final class ModeCoordinator {
         self.annotationController = annotationController
         self.viewportController = viewportController
         self.userSelectedResourceAccess = userSelectedResourceAccess
+        NotificationCenter.default.addObserver(forName: WebcamOverlayController.didSwitch, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.recordingController.pictureSwitched() }
+        }
     }
 
     func handle(_ command: AppCommand) {

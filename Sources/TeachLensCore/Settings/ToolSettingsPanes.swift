@@ -75,7 +75,6 @@ final class ToolSettingsModel: NSObject, ObservableObject {
     private let onHotKeyChange: () -> Void
     let requestMicrophone: () -> Void
     let requestSpeechRecognition: () -> Void
-    let requestCamera: () -> Void
     let openTrimEditor: () -> Void
     weak var window: NSWindow?
     private var monitor: Any?
@@ -95,7 +94,7 @@ final class ToolSettingsModel: NSObject, ObservableObject {
 
     init(store: SettingsStore, access: UserSelectedResourceAccess,
          onHotKeyChange: @escaping () -> Void, requestMicrophone: @escaping () -> Void,
-         requestSpeechRecognition: @escaping () -> Void, requestCamera: @escaping () -> Void,
+         requestSpeechRecognition: @escaping () -> Void,
          openTrimEditor: @escaping () -> Void) {
         self.store = store
         self.access = access
@@ -103,7 +102,6 @@ final class ToolSettingsModel: NSObject, ObservableObject {
         self.onHotKeyChange = onHotKeyChange
         self.requestMicrophone = requestMicrophone
         self.requestSpeechRecognition = requestSpeechRecognition
-        self.requestCamera = requestCamera
         self.openTrimEditor = openTrimEditor
         super.init()
         updateNoiseCancellationSupport()
@@ -793,7 +791,10 @@ struct RecordToolPane: View {
             }
             Section(L10n.t("Your picture", "頭像（相機畫面）")) {
                 Toggle(L10n.t("Show my picture in recordings", "錄影時顯示我的頭像"),
-                       isOn: model.binding(\.webcamEnabled) { on in if on { model.requestCamera() } })
+                       isOn: model.binding(\.webcamEnabled) { _ in
+                           NotificationCenter.default.post(name: WebcamOverlayController.didSwitch, object: nil)
+                           TeachingState.changed()
+                       })
                 Picker(L10n.t("Camera", "相機"), selection: model.binding(\.webcamDeviceID)) {
                     ForEach(model.cameras, id: \.id) { camera in
                         Text(camera.id.isEmpty ? L10n.t("Default", "預設") : camera.name).tag(camera.id)

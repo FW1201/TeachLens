@@ -166,6 +166,8 @@ final class GraphicalTools: ObservableObject {
         }
     }
     @Published var recordingPaused = false
+    /// The teacher's picture is part of recordings.
+    @Published private(set) var includesPicture = false
     /// How long the class has been going on; nil outside a class.
     @Published var classMinutes: Int?
     @Published private(set) var countdown: Countdown = .off
@@ -266,6 +268,16 @@ final class GraphicalTools: ObservableObject {
         pinned = ToolbarTool.defaultPinned
         UserDefaults.standard.removeObject(forKey: Self.pinnedKey)
         if let panel { place(at: panel.frame.origin) }
+    }
+
+    /// Turning it on shows the picture for a moment, so it is clear that it works.
+    fileprivate func togglePicture() {
+        let store = UserDefaultsSettingsStore()
+        var settings = store.load()
+        settings.webcamEnabled.toggle()
+        store.save(settings)
+        includesPicture = settings.webcamEnabled
+        NotificationCenter.default.post(name: WebcamOverlayController.didSwitch, object: nil)
     }
 
     // MARK: Shortcuts
@@ -528,6 +540,8 @@ final class GraphicalTools: ObservableObject {
     }
 
     func refreshState() {
+        let picture = UserDefaultsSettingsStore().includesPicture
+        if picture != includesPicture { includesPicture = picture }
         var active: Set<ToolbarTool> = []
         if teaching.keystrokes.isActive { active.insert(.keystrokes) }
         if teaching.spotlight.isShowing { active.insert(.spotlight) }
@@ -724,14 +738,7 @@ private struct GraphicalToolsView: View {
         item(L10n.t("Entire Screen", "全螢幕"), "display", .toggleRecording(region: false))
         item(L10n.t("Region", "區域"), "rectangle.dashed", .toggleRecording(region: true))
         Divider()
-        Toggle(L10n.t("Include My Picture", "加入我的頭像"), isOn: Binding(
-            get: { UserDefaultsSettingsStore().load().webcamEnabled },
-            set: { value in
-                let store = UserDefaultsSettingsStore()
-                var settings = store.load()
-                settings.webcamEnabled = value
-                store.save(settings)
-            }))
+        MenuChoice(L10n.t("Include My Picture", "加入我的頭像"), isOn: tools.includesPicture) { tools.togglePicture() }
     }
 
     /// An unpinned tool as a "More" entry.

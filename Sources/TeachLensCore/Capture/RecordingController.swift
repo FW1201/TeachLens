@@ -651,6 +651,33 @@ final class RecordingController {
         self.webcam = WebcamOverlayController(permissionService: permissionService)
     }
 
+    /// Shows the teacher's picture right away when it is turned on; until then
+    /// nothing on screen would say that it works.
+    func pictureSwitched() {
+        guard !isRecording, !isStartingRecording, !isStoppingRecording else { return }
+        let settings = settingsStore.load()
+        guard settings.webcamEnabled, let display = displayManager.activeDisplay() else { return webcam.stop() }
+        Task { @MainActor in
+            if await webcam.preview(settings: settings, area: display.frame) {
+                GlassToast.shared.show(symbol: "person.crop.circle.fill",
+                                       title: L10n.t("Your picture will be in recordings", "錄影時會加入你的頭像"),
+                                       message: L10n.t("This is a preview. To record, choose Record ▸ Entire Screen.",
+                                                       "這是預覽。要錄影請選「錄影 ▸ 全螢幕」。"),
+                                       tint: .green, duration: 5)
+            } else if !isRecording, !isStartingRecording, settingsStore.load().webcamEnabled {
+                let denied = permissionService.cameraStatus() == .denied
+                GlassToast.shared.show(symbol: "video.slash.fill",
+                                       title: L10n.t("The camera can’t be shown", "無法顯示相機畫面"),
+                                       message: denied ? L10n.t("Allow TeachLens to use the camera.", "請允許 TeachLens 使用相機。")
+                                           : L10n.t("No camera was found, or another app is using it.", "找不到相機，或其他 App 正在使用。"),
+                                       tint: .orange,
+                                       action: denied ? GlassToast.Action(title: L10n.t("Allow…", "允許…")) { [permissionService] in
+                                           permissionService.openCameraSettings()
+                                       } : nil, duration: 6)
+            }
+        }
+    }
+
     /// Toggles recording. When starting, `region` chooses whole-screen vs. a
     /// dragged region. `onStateChange(true/false)` reports start/stop.
     func toggle(region: Bool, onStateChange: @escaping (Bool) -> Void) {

@@ -115,7 +115,12 @@ final class WebcamOverlayController {
         var isSquare: Bool { self == .roundedSquare || self == .circle }
     }
 
+    /// The teacher switched the picture on or off.
+    static let didSwitch = Notification.Name("TeachLensPictureDidSwitch")
+
     private let permissionService: PermissionService
+    /// Counts starts and stops: a start that waited too long notices it.
+    private var attempt = 0
     private var window: NSWindow?
     private var session: AVCaptureSession?
     private var frameOutput: WebcamFrameOutput?
@@ -128,9 +133,13 @@ final class WebcamOverlayController {
     /// Starts the webcam overlay positioned within `area` (the recorded region,
     /// or the full display) if it's enabled and the camera is authorized. Safe
     /// to call when disabled (it does nothing).
-    func start(settings: AppSettings, area: CGRect) async {
+    /// Returns this start's number, or nil when no picture is shown.
+    @discardableResult
+    func start(settings: AppSettings, area: CGRect) async -> Int? {
+        stop()
+        let attempt = attempt
         // Without a camera there is nothing to ask permission for.
-        guard settings.webcamEnabled, VideoDevices.camera(forID: settings.webcamDeviceID) != nil else { return }
+        guard settings.webcamEnabled, VideoDevices.camera(forID: settings.webcamDeviceID) != nil else { return nil }
 
         // Request camera access in-flow if it hasn't been decided yet, so
         // enabling the webcam works the first time a recording starts without a
@@ -144,8 +153,8 @@ final class WebcamOverlayController {
             }
         }
 
-        guard permissionService.cameraStatus() == .granted,
-              let camera = VideoDevices.camera(forID: settings.webcamDeviceID) else { return }
+        guard attempt == self.attempt, permissionService.cameraStatus() == .granted,
+              let camera = VideoDevices.camera(forID: settings.webcamDeviceID) else { return nil }
 
         let position = Position(rawValue: settings.webcamPosition) ?? .bottomLeft
         let size = Size(rawValue: settings.webcamSize) ?? .small
@@ -153,7 +162,7 @@ final class WebcamOverlayController {
 
         let session = AVCaptureSession()
         session.sessionPreset = .high
-        guard let input = try? AVCaptureDeviceInput(device: camera), session.canAddInput(input) else { return }
+        guard let input = try? AVCaptureDeviceInput(device: camera), session.canAddInput(input) else { return nil }
         session.addInput(input)
 
         let frameOutput = WebcamFrameOutput()
@@ -204,11 +213,22 @@ final class WebcamOverlayController {
         window.contentView = contentView
 
         window.orderFrontRegardless()
-        session.startRunning()
-
         self.window = window
         self.session = session
         self.frameOutput = frameOutput
+
+        // Opening a camera takes up to a second; the rest of the app goes on.
+        nonisolated(unsafe) let opening = session
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            readinessQueue.async {
+                opening.startRunning()
+                continuation.resume()
+            }
+        }
+        guard attempt == self.attempt else {
+            session.stopRunning()
+            return nil
+        }
 
         if canWaitForFirstFrame {
             let receivedFrame = await frameOutput.waitForFirstFrame(timeoutNanoseconds: 2_000_000_000)
@@ -218,9 +238,23 @@ final class WebcamOverlayController {
                 await settlePreview(window: window, contentView: contentView)
             }
         }
+        return attempt == self.attempt ? attempt : nil
+    }
+
+    /// Shows the picture for a few seconds, outside a recording. False when
+    /// there is no camera to show.
+    func preview(settings: AppSettings, area: CGRect) async -> Bool {
+        guard let attempt = await start(settings: settings, area: area) else { return false }
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 6_000_000_000)
+            // A recording that began meanwhile keeps its picture.
+            if let self, self.attempt == attempt { self.stop() }
+        }
+        return true
     }
 
     func stop() {
+        attempt += 1
         session?.stopRunning()
         session = nil
         frameOutput = nil

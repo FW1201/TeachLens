@@ -338,6 +338,9 @@ final class UserDefaultsSettingsStore: SettingsStore {
         defaults.set(true, forKey: Key.hasCompletedFirstLaunch)
     }
 
+    /// `webcamEnabled` alone, without reading every other setting.
+    var includesPicture: Bool { defaults.bool(forKey: Key.webcamEnabled) }
+
     /// The webcam was never used and still has the first look (a box at the
     /// bottom right): the circle takes its place.
     private var keepsOldWebcamLook: Bool {
