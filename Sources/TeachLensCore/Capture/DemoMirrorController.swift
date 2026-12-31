@@ -526,8 +526,12 @@ final class DemoMirrorController {
         guard attempt == self.attempt else { return }
 
         let localRect = Self.displayLocalRect(fromQuartzGlobal: window.frame, display: source)
-        // Moved to another screen: keep the last picture instead of an empty one.
-        guard localRect.width >= 1, localRect.height >= 1 else { return }
+        // Moved to another screen: go black. The capture still covers the old
+        // place, so students would see whatever was behind the window.
+        let isAway = localRect.width < 1 || localRect.height < 1
+        mirrorImageView?.isHidden = isAway && settingsStore.load().demoMirrorTrackWindowRegion
+        borderWindow?.contentView?.isHidden = isAway
+        guard !isAway else { return }
         if let borderView = borderWindow?.contentView?.subviews.first {
             borderView.frame = localRect
         }
