@@ -11,7 +11,11 @@ struct CaptionSettings: Codable, Equatable, Sendable {
     var toggleKeyCode = 8          // kVK_ANSI_C
     var toggleModifiers: UInt = (1 << 18) | (1 << 17) // Control+Shift
 
-    static let languages: [(id: String, title: String)] = [
+    /// Chinese with English words and sentences in between.
+    static let mixed = "zh-TW+en-US"
+    static var canMix: Bool { if #available(macOS 26.0, *) { true } else { false } }
+
+    static let languages: [(id: String, title: String)] = (canMix ? [(mixed, "中文＋English（混合）")] : []) + [
         ("zh-TW", "中文（台灣）"), ("zh-CN", "中文（简体）"), ("en-US", "English (US)"),
         ("en-GB", "English (UK)"), ("ja-JP", "日本語"), ("ko-KR", "한국어"),
     ]
@@ -55,15 +59,31 @@ struct CaptionSettingsStore {
 final class CaptionAudioFeed: @unchecked Sendable {
     private let lock = NSLock()
     private var request: SFSpeechAudioBufferRecognitionRequest?
+    private var sink: (@Sendable (AVAudioPCMBuffer) -> Void)?
+    private var lastBufferAt: TimeInterval = 0
 
     func setRequest(_ request: SFSpeechAudioBufferRecognitionRequest?) {
         lock.lock(); defer { lock.unlock() }
         self.request = request
     }
 
+    /// The recognizer for two languages takes the sound instead of a request.
+    func setSink(_ sink: (@Sendable (AVAudioPCMBuffer) -> Void)?) {
+        lock.lock(); defer { lock.unlock() }
+        self.sink = sink
+    }
+
+    /// When the microphone last delivered sound (system uptime).
+    var heardAt: TimeInterval {
+        lock.lock(); defer { lock.unlock() }
+        return lastBufferAt
+    }
+
     func append(_ buffer: AVAudioPCMBuffer) {
         lock.lock(); defer { lock.unlock() }
+        lastBufferAt = ProcessInfo.processInfo.systemUptime
         request?.append(buffer)
+        sink?(buffer)
     }
 
     /// Built outside any actor so the audio thread never trips an isolation check.
@@ -83,8 +103,8 @@ final class CaptionOverlayModel: ObservableObject {
     @Published var language = "中"
     /// Distance from the screen edges, moved so captions never sit on top of
     /// the keystroke pills or a video call's control bar.
-    @Published var topPadding: CGFloat = 72
-    @Published var bottomPadding: CGFloat = 150
+    @Published var topPadding: CGFloat = 48
+    @Published var bottomPadding: CGFloat = 110
 }
 
 /// Live captions from the microphone (on-device speech recognition when the
@@ -117,12 +137,19 @@ final class CaptionController: NSObject, NSMenuItemValidation {
     private var requestRetry: Task<Void, Never>?
     private var recognizer: SFSpeechRecognizer?
     private var task: SFSpeechRecognitionTask?
+    /// The BilingualRecognizer, which needs macOS 26.
+    private var bilingual: AnyObject?
+    /// The last sentence, while the careful second pass may still improve it.
+    private var unrefined: (index: Int, session: Int, text: String)?
+    /// Captions were asked for and wait for a permission.
+    private var startGeneration = 0
+    private(set) var isStarting = false
     private var requestGeneration = 0
     private var tracker = CaptionSentenceTracker()
     private var timer: Timer?
     /// Time zero of the transcript; set again only while the transcript is empty.
     private var sessionStart: TimeInterval = 0 { didSet { sessionCount += 1 } }
-    private var sessionCount = 0
+    private(set) var sessionCount = 0
     private var lastShownAt: TimeInterval = 0
     private var sampleGeneration = 0
 
@@ -186,6 +213,7 @@ final class CaptionController: NSObject, NSMenuItemValidation {
 
     /// A one- or two-character label for the caption chip: 中, EN, 日, 한.
     static func shortLanguage(_ id: String) -> String {
+        if id == CaptionSettings.mixed { return "中EN" }
         if id.hasPrefix("zh") { return "中" }
         if id.hasPrefix("ja") { return "日" }
         if id.hasPrefix("ko") { return "한" }
@@ -221,15 +249,32 @@ final class CaptionController: NSObject, NSMenuItemValidation {
         if hidden {
             setHidden(false)
             if !isRunning { start() }
+        } else if isRunning || isStarting {
+            stop()
+            GlassToast.shared.show(symbol: "captions.bubble", title: L10n.t("Captions off", "字幕已關閉"), duration: 1.5)
         } else {
-            isRunning ? stop() : start()
+            announcesStart = true
+            start()
         }
+    }
+
+    /// Captions show nothing until someone speaks, so the teacher is told.
+    private var announcesStart = false
+
+    private func announceStart() {
+        guard announcesStart else { return }
+        announcesStart = false
+        GlassToast.shared.show(
+            symbol: "captions.bubble.fill", title: L10n.t("Captions on", "字幕已開啟"),
+            message: settings.atTop ? L10n.t("Listening · top of the screen", "正在聆聽 · 顯示在螢幕上緣")
+                : L10n.t("Listening · bottom of the screen", "正在聆聽 · 顯示在螢幕下緣"),
+            tint: .green, duration: 2.5)
     }
 
     /// For course modes and classes. `explain` says whether a missing
     /// permission may open a dialog.
     func setEnabled(_ on: Bool, explain: Bool = true) {
-        if on != isRunning { on ? start(explain: explain) : stop() }
+        if on != (isRunning || isStarting) { on ? start(explain: explain) : stop() }
     }
 
     /// Takes the captions off the screen and back. The microphone stays on, so
@@ -246,9 +291,14 @@ final class CaptionController: NSObject, NSMenuItemValidation {
     }
 
     func start(explain: Bool = true) {
-        guard !isRunning else { return }
+        guard !isRunning, !isStarting else { return }
+        isStarting = true
+        startGeneration += 1
+        let generation = startGeneration
         requestPermissions { [weak self] granted in
-            guard let self else { return }
+            // Switched off again while macOS was asking.
+            guard let self, self.isStarting, self.startGeneration == generation else { return }
+            self.isStarting = false
             guard granted else {
                 if explain { self.showPermissionAlert() }
                 return
@@ -258,8 +308,11 @@ final class CaptionController: NSObject, NSMenuItemValidation {
     }
 
     func stop() {
+        isStarting = false
         guard isRunning else { return }
         flushSentence(force: true)
+        finishBilingualSentence(stopping: true)
+        stopBilingual()
         isRunning = false
         model.listening = false
         timer?.invalidate()
@@ -404,13 +457,20 @@ final class CaptionController: NSObject, NSMenuItemValidation {
 
     /// Otherwise Apple's servers do it, and the voice leaves this Mac.
     static func recognizesOnThisMac(_ localeIdentifier: String) -> Bool {
-        SFSpeechRecognizer(locale: Locale(identifier: localeIdentifier))?.supportsOnDeviceRecognition ?? false
+        SFSpeechRecognizer(locale: locale(localeIdentifier))?.supportsOnDeviceRecognition ?? false
+    }
+
+    private var isMixed: Bool { settings.localeIdentifier == CaptionSettings.mixed && CaptionSettings.canMix }
+
+    /// The language for macOS's ordinary recognizer.
+    private static func locale(_ identifier: String) -> Locale {
+        Locale(identifier: identifier == CaptionSettings.mixed ? "zh-TW" : identifier)
     }
 
     private func beginSession() {
         // Permission prompts take a while; a second press may have got here first.
         guard !isRunning else { return }
-        let locale = Locale(identifier: settings.localeIdentifier)
+        let locale = Self.locale(settings.localeIdentifier)
         guard let recognizer = SFSpeechRecognizer(locale: locale), recognizer.isAvailable else {
             showProblem(L10n.t("Speech recognition isn’t available for this language.", "這個語言目前無法使用語音辨識。"))
             return
@@ -430,7 +490,9 @@ final class CaptionController: NSObject, NSMenuItemValidation {
         model.status = nil
         speech = ""
         ensurePanel()
+        tracker.pause = isMixed ? 2.5 : 1.2
         startRequest()
+        announceStart()
 
         let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
@@ -444,6 +506,7 @@ final class CaptionController: NSObject, NSMenuItemValidation {
         requestRetry?.cancel()
         requestRetry = nil
         requestStartedAt = Self.now()
+        if #available(macOS 26.0, *), isMixed { return startBilingual() }
         task?.cancel()
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
@@ -454,6 +517,67 @@ final class CaptionController: NSObject, NSMenuItemValidation {
         feed.setRequest(request)
         requestGeneration += 1
         task = recognizer.recognitionTask(with: request, resultHandler: Self.resultHandler(for: self, generation: requestGeneration))
+    }
+
+    // MARK: Two languages
+
+    @available(macOS 26.0, *)
+    private func startBilingual() {
+        // It keeps running from sentence to sentence.
+        guard bilingual == nil else { return finishBilingualSentence() }
+        requestGeneration += 1
+        let generation = requestGeneration
+        let recognizer = BilingualRecognizer(
+            onText: { [weak self] in self?.handle(text: $0, isFinal: false, failed: false, generation: generation) },
+            onFailure: { [weak self] in
+                guard let self, generation == self.requestGeneration else { return }
+                self.stopBilingual()
+                self.handle(text: nil, isFinal: false, failed: true, generation: generation)
+            })
+        bilingual = recognizer
+        recognizer.start(onDownload: {
+            GlassToast.shared.show(symbol: "arrow.down.circle", title: L10n.t("Getting the languages ready", "正在準備語音模型"),
+                                   message: L10n.t("macOS downloads them once; captions start by themselves.",
+                                                   "macOS 只需下載一次，完成後字幕會自動開始。"), duration: 5)
+        }, onReady: { [weak self] in
+            guard let self, self.isRunning, generation == self.requestGeneration else { return }
+            self.feed.setSink($0)
+        })
+    }
+
+    /// The careful second pass replaces the last sentence, in the transcript
+    /// and on screen if it is still there.
+    private func finishBilingualSentence(stopping: Bool = false) {
+        guard #available(macOS 26.0, *), let recognizer = bilingual as? BilingualRecognizer else { return }
+        let target = unrefined
+        unrefined = nil
+        recognizer.finishSentence(stopping: stopping) { [weak self] text in
+            guard let self, let target else { return }
+            self.refine(target.index, session: target.session, from: target.text, to: text)
+        }
+    }
+
+    func refine(_ index: Int, session: Int, from old: String, to new: String) {
+        // Much shorter means the second pass missed something.
+        guard session == sessionCount, transcript.indices.contains(index), transcript[index].text == old,
+              new != old, new.count * 2 >= old.count else { return }
+        transcript[index].text = new
+        if isRunning, speech == old {
+            speech = new
+            lastShownAt = Self.now()
+        }
+    }
+
+    private func stopBilingual() {
+        feed.setSink(nil)
+        if #available(macOS 26.0, *) { (bilingual as? BilingualRecognizer)?.stop() }
+        bilingual = nil
+        unrefined = nil
+    }
+
+    private var bilingualSentenceEnded: Bool {
+        guard #available(macOS 26.0, *) else { return false }
+        return (bilingual as? BilingualRecognizer)?.sentenceEnded ?? false
     }
 
     /// Built outside the actor: Speech calls it on its own queue.
@@ -515,8 +639,12 @@ final class CaptionController: NSObject, NSMenuItemValidation {
 
     private func tick() {
         guard isRunning else { return }
-        if flushSentence(force: false) {
+        if flushSentence(force: bilingualSentenceEnded) {
             startRequest()
+        }
+        // A call can leave the microphone running without any sound arriving.
+        if model.listening, Self.now() - max(feed.heardAt, audioStartedAt) > 3 {
+            restartAudio(after: Self.now() - audioStartedAt)
         }
         if requestPacer.isTroubled, requestRetry == nil, Self.now() - requestStartedAt > RetryPacer.healthy {
             recognitionIsHealthy()
@@ -530,6 +658,7 @@ final class CaptionController: NSObject, NSMenuItemValidation {
     private func flushSentence(force: Bool) -> Bool {
         guard let segment = tracker.finishIfDue(at: Self.now() - sessionStart, force: force) else { return false }
         add(segment)
+        if bilingual != nil { unrefined = (transcript.count - 1, sessionCount, segment.text) }
         return true
     }
 
@@ -610,8 +739,8 @@ final class CaptionController: NSObject, NSMenuItemValidation {
         let meeting = CGFloat(settings.avoidMeetingBar ? KeystrokeSettings.meetingBarHeight : 0)
         let pillsAtTop = settings.enabled && settings.position.isTop
         let pillsAtBottom = settings.enabled && !settings.position.isTop
-        model.topPadding = max(72, pillsAtTop ? reach + 16 : 0)
-        model.bottomPadding = max(150 + meeting, pillsAtBottom ? reach + 16 : 0)
+        model.topPadding = max(48, pillsAtTop ? reach + 16 : 0)
+        model.bottomPadding = max(110 + meeting, pillsAtBottom ? reach + 16 : 0)
     }
 
     private func ensurePanel(evenIfHidden: Bool = false) {
@@ -788,7 +917,14 @@ final class CaptionController: NSObject, NSMenuItemValidation {
 
     @objc private func larger() { update { $0.fontSize += 4 } }
     @objc private func smaller() { update { $0.fontSize -= 4 } }
-    @objc private func togglePosition() { update { $0.atTop.toggle() } }
+    @objc private func moveToTop() { move(toTop: true) }
+    @objc private func moveToBottom() { move(toTop: false) }
+
+    /// Shows a sample when nothing is on screen, so the new place can be seen.
+    private func move(toTop: Bool) {
+        update { $0.atTop = toTop }
+        showSample()
+    }
 
     func makeMenu() -> NSMenu {
         let menu = NSMenu()
@@ -804,7 +940,9 @@ final class CaptionController: NSObject, NSMenuItemValidation {
         menu.addItem(.separator())
         add(L10n.t("Larger Text", "放大字幕"), #selector(larger))
         add(L10n.t("Smaller Text", "縮小字幕"), #selector(smaller))
-        add(L10n.t("Show at Top", "顯示在上方"), #selector(togglePosition))
+        menu.addItem(.separator())
+        add(L10n.t("Top of the Screen", "螢幕上緣"), #selector(moveToTop))
+        add(L10n.t("Bottom of the Screen", "螢幕下緣"), #selector(moveToBottom))
         menu.addItem(.separator())
         add(L10n.t("Export Transcript (.srt)…", "匯出逐字稿（.srt）…"), #selector(exportSRT))
         add(L10n.t("Export Transcript (.vtt)…", "匯出逐字稿（.vtt）…"), #selector(exportVTT))
@@ -820,8 +958,10 @@ final class CaptionController: NSObject, NSMenuItemValidation {
             menuItem.state = isShowing ? .on : .off
         case #selector(setLanguage(_:)):
             menuItem.state = (menuItem.representedObject as? String) == settings.localeIdentifier ? .on : .off
-        case #selector(togglePosition):
+        case #selector(moveToTop):
             menuItem.state = settings.atTop ? .on : .off
+        case #selector(moveToBottom):
+            menuItem.state = settings.atTop ? .off : .on
         case #selector(exportLastRecording):
             return lastRecording != nil
         case #selector(clearTranscript):

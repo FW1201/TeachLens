@@ -6,6 +6,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem?
     private var appController: AppController?
     private var courseModeController: CourseModeController?
+    private var liveZoomObserver: NSObjectProtocol?
     private var whiteboardController: WhiteboardController?
     private var languageObserver: NSObjectProtocol?
     private var classSession: ClassSession?
@@ -119,6 +120,15 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         modeCoordinator.onToggleSpotlight = { [weak spotlightController] in
             spotlightController?.toggleSpotlight()
+        }
+        // One movement for every ring around the pointer.
+        spotlightController.onRingMove = { [weak keystrokeController] in keystrokeController?.pointerRingMoved(to: $0) }
+        keystrokeController.pointerHasRing = { [weak spotlightController] in spotlightController?.showsRing ?? false }
+        liveZoomObserver = NotificationCenter.default.addObserver(
+            forName: ZoomCanvasView.liveZoomFollowing, object: nil, queue: nil
+        ) { [weak spotlightController] note in
+            let following = note.object as? Bool ?? false
+            MainActor.assumeIsolated { spotlightController?.aboveLiveZoom = following }
         }
         let whiteboardController = WhiteboardController()
         self.whiteboardController = whiteboardController

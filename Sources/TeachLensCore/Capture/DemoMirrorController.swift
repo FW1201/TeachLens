@@ -304,7 +304,9 @@ final class DemoMirrorController {
         let cursor = Self.quartzGlobalPoint(fromAppKitGlobal: NSEvent.mouseLocation)
         let ownProcessID = ProcessInfo.processInfo.processIdentifier
         return content.windows.first { window in
-            window.owningApplication?.processID != ownProcessID &&
+            // macOS lists the pointer, the Dock and the menu bar as windows too.
+            window.windowLayer >= 0 && window.windowLayer < Int(CGWindowLevelForKey(.dockWindow)) &&
+                window.owningApplication?.processID != ownProcessID &&
                 window.frame.width > 20 && window.frame.height > 20 &&
                 window.frame.contains(cursor)
         }

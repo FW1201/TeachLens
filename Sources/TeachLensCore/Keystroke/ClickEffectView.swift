@@ -3,7 +3,8 @@ import QuartzCore
 
 /// The rings that show students where the pointer clicks. A ring appears the
 /// moment a button goes down, stays under the pointer while it is held or
-/// dragged, and spreads out when it is released.
+/// dragged, and spreads out when it is released. With the highlight ring on,
+/// the spreading ring stays centred on it; otherwise it marks where the click was.
 ///
 /// Drawn with Core Animation in its own view: a click never waits for the
 /// keystroke pills to be laid out, and never inherits their animation.
@@ -24,6 +25,8 @@ final class ClickEffectView: NSView {
         let followsPointer: Bool
     }
     private var presses: [String: Press] = [:]
+    /// Released rings that are still spreading out.
+    private var spreading: [CALayer] = []
 
     var isPressing: Bool { !presses.isEmpty }
 
@@ -73,6 +76,17 @@ final class ClickEffectView: NSView {
         CATransaction.commit()
     }
 
+    /// Keeps every ring on the pointer, spreading ones included, in the same
+    /// frame as the highlight ring.
+    func follow(_ point: CGPoint) {
+        guard !presses.isEmpty || !spreading.isEmpty else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for press in presses.values where press.followsPointer { press.ring.position = point }
+        for ring in spreading { ring.position = point }
+        CATransaction.commit()
+    }
+
     func release(_ button: String) {
         guard let press = presses.removeValue(forKey: button) else { return }
         let ring = press.ring
@@ -96,10 +110,20 @@ final class ClickEffectView: NSView {
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        CATransaction.setCompletionBlock { ring.removeFromSuperlayer() }
+        if press.followsPointer { spreading.append(ring) }
         ring.opacity = 0
         ring.add(group, forKey: "release")
         CATransaction.commit()
+        // Not a completion block: that one comes early by the wait above, and
+        // the ring would stay behind for its last moments.
+        let end = group.beginTime + group.duration - now
+        DispatchQueue.main.asyncAfter(deadline: .now() + end) { [weak self] in
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            ring.removeFromSuperlayer()
+            CATransaction.commit()
+            self?.spreading.removeAll { $0 === ring }
+        }
     }
 
     /// Lets go of rings whose button came up unseen.
@@ -110,6 +134,7 @@ final class ClickEffectView: NSView {
 
     func clear() {
         presses = [:]
+        spreading = []
         layer?.sublayers?.forEach { $0.removeFromSuperlayer() }
     }
 

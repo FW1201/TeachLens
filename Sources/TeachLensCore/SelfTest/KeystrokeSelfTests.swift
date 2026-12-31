@@ -100,7 +100,13 @@ enum KeystrokeSelfTests {
         try expect(view.layer?.sublayers?.first?.position == CGPoint(x: 160, y: 120), "A held ring should follow a drag")
         view.release(KeyName.mouseLeft)
         try expect(!view.isPressing, "Releasing the button should let go of the ring")
+        view.follow(CGPoint(x: 200, y: 140))
+        try expect(view.layer?.sublayers?.first?.position == CGPoint(x: 200, y: 140),
+                   "With the highlight ring on, a released ring should stay on the pointer")
+        view.clear()
         view.press(KeyName.mouseLeft, at: .zero, color: ClickEffectView.primaryColor, scale: 1, followsPointer: false)
+        view.follow(CGPoint(x: 5, y: 5))
+        try expect(view.layer?.sublayers?.first?.position == .zero, "On the whiteboard the ring stays where the pen went down")
         view.move(to: CGPoint(x: 50, y: 50))
         try expect(!view.isPressing, "On the whiteboard a drag should let go of the ring")
         view.press(KeyName.mouseRight, at: .zero, color: ClickEffectView.secondaryColor, scale: 1)

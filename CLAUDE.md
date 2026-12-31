@@ -2,7 +2,13 @@
 
 Read [`AGENTS.md`](AGENTS.md) first: build commands, code map and conventions.
 
-## Status (2026-12-30)
+## Status (2026-12-31)
+
+- 2026-12-31, not released (`VERSION` is still beta.11): click rings follow the pointer, live zoom
+  follows by display link and stays under the ring, stricter shake-to-find, caption on/off notices
+  and top/bottom edge, mixed Chinese and English captions (`BilingualCaptions.swift`, macOS 26+),
+  window mirroring no longer picks the pointer. Checked by program only; the owner's cases are in
+  section 23 of the checklist.
 
 - `VERSION` is **`1.3.0-beta.11`**: beta.10 plus a review of every feature (contrast on glass,
   whiteboard ink, mirroring, Auto Typing, guide; see the end of the test report). Not hand-tested.

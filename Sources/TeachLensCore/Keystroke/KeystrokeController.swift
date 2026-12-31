@@ -13,6 +13,9 @@ final class KeystrokeController: NSObject, NSMenuItemValidation {
     private var tap: KeystrokeTap?
     private var panel: NSPanel?
     private var clicks: ClickEffectView?
+    /// The highlight ring is around the pointer.
+    var pointerHasRing: () -> Bool = { false }
+    private var ringPoint: NSPoint?
     private var timer: Timer?
     /// The panel's screen in CoreGraphics global coordinates (top-left origin).
     private var screenFrame: CGRect = .zero
@@ -334,7 +337,7 @@ final class KeystrokeController: NSObject, NSMenuItemValidation {
         }
     }
 
-    private func handle(_ input: KeystrokeInput) {
+    func handle(_ input: KeystrokeInput) {
         // Clicks give no password away, so their rings keep working while a
         // password field pauses the pills.
         showClick(input)
@@ -412,18 +415,34 @@ final class KeystrokeController: NSObject, NSMenuItemValidation {
             guard settings.showClickRipples, let clicks, screenFrame.contains(CGPoint(x: input.x, y: input.y)) else { return }
             let target = Self.clickTarget(x: input.x, y: input.y)
             if target == .tool { return }
-            clicks.press(button, at: panelPoint(input),
+            clicks.press(button, at: pointerHasRing() ? pointerPoint ?? panelPoint(input) : panelPoint(input),
                          color: button == KeyName.mouseLeft ? ClickEffectView.primaryColor : ClickEffectView.secondaryColor,
                          scale: CGFloat(min(max(settings.scale, 0.8), 2)), followsPointer: target == .ordinary)
         case .mouseDragged:
             guard let clicks, clicks.isPressing else { return }
             followPointer(x: input.x, y: input.y)
-            clicks.move(to: panelPoint(input))
+            // The pointer may be further along than this event.
+            clicks.move(to: pointerPoint ?? panelPoint(input))
         case .mouseUp(let button):
             clicks?.release(button)
         case .keyDown, .keyUp, .scroll:
             break
         }
+    }
+
+    /// The highlight ring moved: the click rings go with it.
+    func pointerRingMoved(to point: NSPoint) {
+        ringPoint = point
+        guard let clicks, let panel, NSMouseInRect(point, panel.frame, false) else { return }
+        clicks.follow(CGPoint(x: point.x - panel.frame.minX, y: point.y - panel.frame.minY))
+    }
+
+    /// The centre of the highlight ring, or else the pointer, in the panel;
+    /// nil on another display.
+    private var pointerPoint: CGPoint? {
+        let point = pointerHasRing() ? ringPoint ?? NSEvent.mouseLocation : NSEvent.mouseLocation
+        guard let panel, NSMouseInRect(point, panel.frame, false) else { return nil }
+        return CGPoint(x: point.x - panel.frame.minX, y: point.y - panel.frame.minY)
     }
 
     /// An event's position in the panel (bottom-left origin).

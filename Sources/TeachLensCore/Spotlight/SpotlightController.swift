@@ -95,21 +95,26 @@ struct SpotlightSettingsStore {
     }
 }
 
-/// Detects a "shake" gesture: several quick horizontal direction reversals.
+/// Detects a "shake" gesture: several quick, wide, level swings. Circling a
+/// word, underlining it or moving to and fro while explaining is not a shake.
 struct ShakeDetector: Sendable {
-    var window: TimeInterval = 0.6
-    var requiredReversals = 4
-    var minimumSegment: Double = 30
+    var window: TimeInterval = 0.8
+    var requiredReversals = 5
+    var minimumSegment: Double = 60
 
     private var lastX: Double?
     private var direction = 0
     private var segmentStartX: Double = 0
+    private var lastY: Double?
+    /// Up and down travel since the last turn.
+    private var climb: Double = 0
     private var reversals: [TimeInterval] = []
     private var lastTrigger: TimeInterval = -10
 
     /// Feeds a pointer sample; returns true when a shake is recognised.
-    mutating func add(x: Double, at time: TimeInterval) -> Bool {
-        defer { lastX = x }
+    mutating func add(x: Double, y: Double = 0, at time: TimeInterval) -> Bool {
+        defer { (lastX, lastY) = (x, y) }
+        climb += abs(y - (lastY ?? y))
         guard let lastX else {
             segmentStartX = x
             return false
@@ -118,11 +123,13 @@ struct ShakeDetector: Sendable {
         guard abs(dx) > 0.5 else { return false }
         let newDirection = dx > 0 ? 1 : -1
         if newDirection != direction {
-            if direction != 0 && abs(lastX - segmentStartX) >= minimumSegment {
+            let width = abs(lastX - segmentStartX)
+            if direction != 0 && width >= minimumSegment && climb < width * 0.7 {
                 reversals.append(time)
             }
             direction = newDirection
             segmentStartX = lastX
+            climb = 0
         }
         reversals.removeAll { time - $0 > window }
         if reversals.count >= requiredReversals && time - lastTrigger > 1.0 {
@@ -190,6 +197,16 @@ final class SpotlightController: NSObject, NSMenuItemValidation {
     var isShowing: Bool { spotlightOn && !suspended }
 
     var onHotkeyChange: (() -> Void)?
+    /// The highlight ring moved (screen coordinates), in the same frame.
+    var onRingMove: ((NSPoint) -> Void)?
+    var showsRing: Bool { settings.highlightEnabled && !suspended }
+
+    /// Live zoom covers the screen; the ring and the spotlight go above it.
+    private static let ordinaryLevel = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue - 2)
+    private static let zoomLevel = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 1)
+    var aboveLiveZoom = false {
+        didSet { if aboveLiveZoom != oldValue { panel?.level = aboveLiveZoom ? Self.zoomLevel : Self.ordinaryLevel } }
+    }
 
     init(store: SpotlightSettingsStore = SpotlightSettingsStore()) {
         self.store = store
@@ -274,7 +291,10 @@ final class SpotlightController: NSObject, NSMenuItemValidation {
 
     private func escapePressed() {
         // While hidden there is nothing to leave.
-        if !suspended { setSpotlight(false) }
+        guard !suspended, spotlightOn else { return }
+        setSpotlight(false)
+        // Esc was often meant for the app in front.
+        GlassToast.shared.show(symbol: "flashlight.off.fill", title: L10n.t("Spotlight off", "聚光燈已關閉"), duration: 1.5)
     }
 
     private func removeEscapeMonitor() {
@@ -406,7 +426,9 @@ final class SpotlightController: NSObject, NSMenuItemValidation {
     private func pointerFrame() {
         let now = ProcessInfo.processInfo.systemUptime
         let mouse = NSEvent.mouseLocation
-        if settings.shakeToFind, !suspended, shake.add(x: Double(mouse.x), at: now) {
+        // Selecting, dragging and drawing also go to and fro.
+        if NSEvent.pressedMouseButtons != 0 { shake = ShakeDetector() }
+        if settings.shakeToFind, !suspended, shake.add(x: Double(mouse.x), y: Double(mouse.y), at: now) {
             pulseNow()
         }
         guard mouse != lastPoint else {
@@ -449,7 +471,7 @@ final class SpotlightController: NSObject, NSMenuItemValidation {
         // above ordinary windows.
         // Two below screenSaver: the floating toolbar sits at screenSaver - 1,
         // above this dimming but below capture and selection overlays.
-        panel.level = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue - 2)
+        panel.level = aboveLiveZoom ? Self.zoomLevel : Self.ordinaryLevel
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         panel.animationBehavior = .none
 
@@ -529,6 +551,7 @@ final class SpotlightController: NSObject, NSMenuItemValidation {
         dimLayer.position = CGPoint(x: (p.x * scale).rounded() / scale, y: (p.y * scale).rounded() / scale)
         haloLayer.position = p
         pulseLayer.position = p
+        if showsRing { onRingMove?(mouse) }
         CATransaction.commit()
     }
 

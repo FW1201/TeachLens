@@ -5,6 +5,9 @@ import AppKit
 enum TeachingSelfTests {
     static func run() throws {
         try testShakeDetector()
+        try testBilingualMerge()
+        try testCaptionRefinement()
+        try testPauseDetector()
         try testSpotlightPathContainsPointer()
         try testSpotlightSettingsDecode()
         try testSpotlightDimmingCoversScreen()
@@ -693,6 +696,79 @@ enum TeachingSelfTests {
         if !condition { throw SelfTestError.failure("Teaching: " + message) }
     }
 
+    /// Times and confidences as macOS returned them for spoken test sentences.
+    private static func testBilingualMerge() throws {
+        let known: Set<String> = ["upload", "share", "feedback", "the", "key", "point", "here", "is", "keep", "pointers",
+                                  "feed", "back", "drive", "google", "tong", "and"]
+        let merge = BilingualMerge(isWord: { known.contains($0.lowercased()) },
+                                   correction: { $0 == "empafize" ? "empathize" : nil })
+        func words(_ list: [(String, Double, Double, Double)]) -> [SpokenWord] {
+            list.map { SpokenWord(text: $0.0, start: $0.1, end: $0.2, confidence: $0.3) }
+        }
+        let upload = merge.text(
+            chinese: words([("檔", 2.2, 2.3, 1), ("案", 2.3, 2.5, 0.4), ("oblot", 2.5, 3.3, 0.53), ("到", 3.3, 3.4, 0.95),
+                            ("Google", 3.4, 4.0, 0.91), ("drive", 4.0, 4.4, 0.89), ("然", 4.4, 4.6, 0.96), ("後", 4.6, 4.7, 0.99)]),
+            english: words([("tang", 2.2, 2.4, 0.27), ("and", 2.4, 2.6, 0.23), ("upload,", 2.6, 3.3, 0.37),
+                            ("Google", 3.4, 3.9, 0.84), ("Drive,", 3.9, 4.4, 0.59), ("yang", 4.4, 4.6, 0.39)]))
+        try expect(upload == "檔案 upload 到 Google drive 然後", "The English model should spell the English words, got \(upload)")
+        let sentence = merge.text(
+            chinese: words([("the", 0, 0.2, 0.79), ("keep", 0.2, 0.5, 0.7), ("pointers", 0.5, 1.2, 0.69), ("feed", 1.2, 1.6, 0.8),
+                            ("back", 1.6, 1.8, 0.8), ("學", 1.8, 2, 1), ("生", 2, 2.2, 1)]),
+            english: words([("The", 0, 0.3, 0.82), ("key", 0.3, 0.4, 0.96), ("point", 0.4, 0.6, 0.94), ("here", 0.6, 0.8, 0.89),
+                            ("is", 0.8, 1, 0.91), ("feedback.", 1, 1.6, 0.78), ("Shi", 1.6, 2, 0.18)]))
+        try expect(sentence == "The key point here is feedback 學生", "A whole English sentence should win, got \(sentence)")
+        let kept = merge.text(chinese: words([("empafize", 3.9, 4.9, 0.68), ("同", 4.9, 5.2, 1), ("理", 5.2, 5.3, 1)]),
+                              english: words([("Tong", 1.9, 5.2, 0.46), ("Li", 5.2, 5.3, 0.16)]))
+        try expect(kept == "empathize 同理", "Chinese syllables must not replace a word, got \(kept)")
+        try expect(merge.text(chinese: words([("今", 0, 0.2, 1), ("天，", 0.2, 0.4, 1), ("好", 0.4, 0.6, 1)]), english: []) == "今天，好",
+                   "Chinese stays as it is")
+        try expect(BilingualMerge.taiwanese("即時的迴饋，會迴傳；迴圈和巡迴不變") == "即時的回饋，會回傳；迴圈和巡迴不變", "迴 should read 回 in Taiwan")
+        try expect(EnglishSpelling.best(of: ["away", "array", "tray", "a ray"], for: "aray") == "array", "aray is array")
+        try expect(EnglishSpelling.best(of: ["design-thinking", "design thinking"], for: "designthinking") == "design thinking",
+                   "A missing space is put back")
+        var builder = SpokenWordBuilder()
+        builder.add("用 Goo", start: 0, end: 1, confidence: 1)
+        builder.add("gle ", start: 1, end: 1.5, confidence: 0.5)
+        builder.add("Meet上，", start: 1.5, end: 2, confidence: 1)
+        try expect(builder.words.map(\.text) == ["用", "Google", "Meet", "上，"], "Pieces should become words, got \(builder.words.map(\.text))")
+    }
+
+    private static func testPauseDetector() throws {
+        for noise in [0.0005, 0.004] {
+            var pause = PauseDetector()
+            for _ in 0..<30 { pause.add(level: noise, duration: 0.1) }
+            for _ in 0..<40 { pause.add(level: noise + 0.05, duration: 0.1) }
+            try expect(pause.quietFor < 0.1, "Speech is not a pause")
+            for _ in 0..<8 { pause.add(level: noise, duration: 0.1) }
+            try expect(pause.quietFor > 0.7, "Room noise of \(noise) should count as a pause")
+        }
+        let levels = [0.1, 0.1, 0.001, 0.001, 0.1, 0.1]
+        try expect(SentenceAudio.quietest(levels, within: 5) == 3, "The cut belongs in the quiet part")
+        try expect(SentenceAudio.quietest([0.1], within: 5) == 1, "A very short sound stays whole")
+    }
+
+    /// The second pass replaces only the sentence it belongs to.
+    private static func testCaptionRefinement() throws {
+        let suite = "TeachLensSelfTest.refine.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suite) else { throw SelfTestError.failure("Teaching: no defaults") }
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let captions = CaptionController(store: CaptionSettingsStore(defaults: defaults))
+        captions.add(CaptionSegment(start: 0, end: 1, text: "檔案 oblot 到"))
+        let session = captions.sessionCount
+        captions.refine(0, session: session, from: "檔案 oblot 到", to: "檔案 upload 到")
+        try expect(captions.transcript[0].text == "檔案 upload 到", "The better text should replace the first one")
+        captions.refine(0, session: session, from: "something else", to: "別的句子在這裡")
+        captions.refine(0, session: session, from: "檔案 upload 到", to: "檔")
+        captions.refine(5, session: session, from: "", to: "x")
+        try expect(captions.transcript[0].text == "檔案 upload 到", "A late or cut-off result must not change the transcript")
+        captions.eraseTranscript()
+        captions.add(CaptionSegment(start: 0, end: 1, text: "檔案 upload 到"))
+        captions.refine(0, session: session, from: "檔案 upload 到", to: "舊的那一份逐字稿")
+        try expect(captions.transcript[0].text == "檔案 upload 到", "A result for a cleared transcript is dropped")
+        try expect(!CaptionSettings.canMix || CaptionSettings.languages[0].id == CaptionSettings.mixed, "The mixed mode is on offer")
+        try expect(CaptionController.shortLanguage(CaptionSettings.mixed) == "中EN", "The chip names both languages")
+    }
+
     private static func testShakeDetector() throws {
         var detector = ShakeDetector()
         var fired = false
@@ -715,6 +791,16 @@ enum TeachingSelfTests {
             if calm.add(x: Double(i) * 2, at: Double(i) * 0.016) { calmFired = true }
         }
         try expect(!calmFired, "Steady movement in one direction is not a shake")
+
+        // What teachers do while explaining: circle a word, underline it, point to and fro.
+        func fires(_ point: (Double) -> (Double, Double)) -> Bool {
+            var detector = ShakeDetector()
+            return (0..<240).contains { let t = Double($0) / 60; let p = point(t); return detector.add(x: p.0, y: p.1, at: t) }
+        }
+        try expect(!fires { (300 + 80 * cos($0 * 20), 300 + 80 * sin($0 * 20)) }, "Quick circles are not a shake")
+        try expect(!fires { (300 + 25 * sin($0 * 30), 300) }, "A small wiggle is not a shake")
+        try expect(!fires { (300 + 200 * sin($0 * 9), 300) }, "Pointing to and fro is not a shake")
+        try expect(fires { (300 + 90 * sin($0 * 28), 300 + 10 * sin($0 * 28)) }, "A real shake still counts")
     }
 
     private static func testSpotlightPathContainsPointer() throws {
