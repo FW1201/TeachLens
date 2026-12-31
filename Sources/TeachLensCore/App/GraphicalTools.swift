@@ -926,7 +926,7 @@ private struct GraphicalToolsView: View {
             ? L10n.t("Close Toolbar", "收合工具列")
             : tools.classMinutes.map { L10n.t("Open Toolbar · in class for \($0) min", "展開工具列 · 已上課 \($0) 分") }
                 ?? L10n.t("Open Toolbar", "展開工具列")
-        let symbol = tools.expanded ? "chevron.down" : (tools.recording ? "record.circle.fill" : "square.grid.2x2")
+        let symbol = tools.expanded ? (tools.opensDown ? "chevron.up" : "chevron.down") : (tools.recording ? "record.circle.fill" : "square.grid.2x2")
         let onNames = ToolbarTool.allCases.filter { tools.activeTools.contains($0) }.map(\.title)
         let control = Button { tools.toggleExpanded() } label: {
             launcherSign(symbol)
