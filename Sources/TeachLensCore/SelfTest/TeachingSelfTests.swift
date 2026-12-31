@@ -736,6 +736,21 @@ enum TeachingSelfTests {
         let anthropic = merge.text(chinese: words([("OpenI", 0, 0.7, 0.77), ("和", 0.8, 1, 1), ("antroket", 1.1, 2, 0.53), ("都", 2, 2.2, 1)]),
                                    english: words([("Open", 0, 0.3, 0.89), ("AI,", 0.5, 0.8, 0.53), ("Anthropic,", 1.1, 2.9, 0.61)]))
         try expect(anthropic == "OpenAI 和 Anthropic 都", "Names in pieces should be joined, got \(anthropic)")
+        // The same through a loudspeaker: 用 Claude 來寫, 用到 Claude Code, Google 的 Antigravity.
+        let court = merge.text(chinese: words([("用", 1.1, 1.3, 1), ("court", 1.3, 2, 0.5), ("來", 2, 2.2, 1)]),
+                               english: words([("kad,", 1.6, 1.9, 0.17), ("lai", 2, 2.2, 0.32)]))
+        try expect(court == "用 Claude 來", "Both models misheard Claude, got \(court)")
+        let realCourt = merge.text(chinese: words([("到", 1.3, 1.5, 1), ("court", 1.5, 2.2, 0.57), ("審", 2.2, 2.4, 1)]),
+                                   english: words([("court,", 1.6, 2.1, 0.4)]))
+        try expect(realCourt == "到 court 審", "A court should stay a court, got \(realCourt)")
+        let code = merge.text(chinese: words([("到", 3.8, 4, 1), ("Cocode。", 4, 5.1, 0.54)]),
+                              english: words([("kad", 4.4, 4.6, 0.06), ("code.", 4.6, 5, 0.71)]))
+        try expect(code == "到 Claude Code。", "Claude Code in pieces, got \(code)")
+        let google = merge.text(
+            chinese: words([("Google", 0, 0.7, 0.95), ("antiegrabity", 0.8, 2, 0.7), ("是", 2, 2.2, 1), ("新", 2.2, 2.4, 1)]),
+            english: words([("Google,", 0.1, 0.7, 0.56), ("the", 0.9, 1, 0.93), ("anti-", 1, 1.3, 0.62), ("gravity,", 1.4, 2, 0.62),
+                            ("she", 2.1, 2.2, 0.41)]))
+        try expect(google == "Google 的 Antigravity 是新", "的 is not \"the\", got \(google)")
         try expect(SpokenNames.joined(in: "用 cloud code 和 anti gravity，cloud 雲端") == "用 Claude Code 和 Antigravity，cloud 雲端",
                    "A finished sentence should show whole names")
         for (heard, name) in [("gemini", "Gemini"), ("codex", "Codex"), ("Grock", "Grok"), ("llm", "LLM")] {
@@ -766,6 +781,16 @@ enum TeachingSelfTests {
             for _ in 0..<8 { pause.add(level: noise, duration: 0.1) }
             try expect(pause.quietFor > 0.7, "Room noise of \(noise) should count as a pause")
         }
+        var voice = VoiceWatch()
+        for _ in 0..<300 { voice.add(level: 0.001, duration: 0.1) }
+        try expect(!voice.isUnheard, "Silence needs no words")
+        for _ in 0..<61 { voice.add(level: 0.05, duration: 0.1) }
+        try expect(voice.isUnheard, "Speech without words should be noticed")
+        voice.startedOver()
+        for _ in 0..<61 { voice.add(level: 0.05, duration: 0.1) }
+        try expect(!voice.isUnheard, "The second try should wait longer")
+        voice.heardWords()
+        try expect(!voice.isUnheard && voice.patience == 6, "Words end the wait")
         let levels = [0.1, 0.1, 0.001, 0.001, 0.1, 0.1]
         try expect(SentenceAudio.quietest(levels, within: 5) == 3, "The cut belongs in the quiet part")
         try expect(SentenceAudio.quietest([0.1], within: 5) == 1, "A very short sound stays whole")

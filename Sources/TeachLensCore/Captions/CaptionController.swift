@@ -54,6 +54,33 @@ struct CaptionSettingsStore {
     }
 }
 
+/// Notices speech that recognition gives no words for, which happens when
+/// macOS's recognizer gets stuck without an error.
+struct VoiceWatch: Sendable {
+    private var pause = PauseDetector()
+    private var voiced: TimeInterval = 0
+    /// Seconds of speech to wait for. Noise is no speech, so it doubles each
+    /// time starting over didn't help.
+    private(set) var patience: TimeInterval = 6
+
+    var isUnheard: Bool { voiced >= patience }
+
+    mutating func add(level: Double, duration: TimeInterval) {
+        pause.add(level: level, duration: duration)
+        if pause.quietFor == 0 { voiced += duration }
+    }
+
+    mutating func heardWords() {
+        voiced = 0
+        patience = 6
+    }
+
+    mutating func startedOver() {
+        voiced = 0
+        patience = min(patience * 2, 96)
+    }
+}
+
 /// Feeds microphone buffers to the current recognition request from the
 /// audio thread.
 final class CaptionAudioFeed: @unchecked Sendable {
@@ -61,6 +88,7 @@ final class CaptionAudioFeed: @unchecked Sendable {
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var sink: (@Sendable (AVAudioPCMBuffer) -> Void)?
     private var lastBufferAt: TimeInterval = 0
+    private var voice = VoiceWatch()
 
     func setRequest(_ request: SFSpeechAudioBufferRecognitionRequest?) {
         lock.lock(); defer { lock.unlock() }
@@ -79,9 +107,34 @@ final class CaptionAudioFeed: @unchecked Sendable {
         return lastBufferAt
     }
 
+    /// Someone has been speaking for a while and no words came.
+    var isUnheard: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return voice.isUnheard
+    }
+
+    func heardWords() {
+        lock.lock(); defer { lock.unlock() }
+        voice.heardWords()
+    }
+
+    func startedOver() {
+        lock.lock(); defer { lock.unlock() }
+        voice.startedOver()
+    }
+
+    func resetVoice() {
+        lock.lock(); defer { lock.unlock() }
+        voice = VoiceWatch()
+    }
+
     func append(_ buffer: AVAudioPCMBuffer) {
         lock.lock(); defer { lock.unlock() }
         lastBufferAt = ProcessInfo.processInfo.systemUptime
+        // Not while the languages are still loading.
+        if request != nil || sink != nil {
+            voice.add(level: SentenceAudio.level(buffer), duration: Double(buffer.frameLength) / buffer.format.sampleRate)
+        }
         request?.append(buffer)
         sink?(buffer)
     }
@@ -482,6 +535,7 @@ final class CaptionController: NSObject, NSMenuItemValidation {
 
         audioPacer = RetryPacer()
         requestPacer = RetryPacer()
+        feed.resetVoice()
         guard startAudio() else {
             showProblem(L10n.t("The microphone couldn’t start.", "麥克風無法啟動。"))
             return
@@ -603,6 +657,7 @@ final class CaptionController: NSObject, NSMenuItemValidation {
         guard isRunning, generation == requestGeneration else { return }
         let now = Self.now() - sessionStart
         if let text {
+            if text != tracker.text { feed.heardWords() }
             tracker.partial(text, at: now)
             speech = text
             lastShownAt = Self.now()
@@ -650,12 +705,24 @@ final class CaptionController: NSObject, NSMenuItemValidation {
         if model.listening, Self.now() - max(feed.heardAt, audioStartedAt) > 3 {
             restartAudio(after: Self.now() - audioStartedAt)
         }
+        if feed.isUnheard, model.listening, requestRetry == nil {
+            feed.startedOver()
+            startOver()
+        }
         if requestPacer.isTroubled, requestRetry == nil, Self.now() - requestStartedAt > RetryPacer.healthy {
             recognitionIsHealthy()
         }
         if !speech.isEmpty, Self.now() - lastShownAt > 4 {
             speech = ""
         }
+    }
+
+    /// A fresh recognizer, with the microphone left on.
+    private func startOver() {
+        flushSentence(force: true)
+        finishBilingualSentence(stopping: true)
+        stopBilingual()
+        startRequest()
     }
 
     @discardableResult

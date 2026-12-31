@@ -30,12 +30,15 @@ enum SpokenNames {
         (["co", "pilot"], "Copilot"), (["anti", "gravity"], "Antigravity"), (["deep", "seek"], "DeepSeek"),
         (["mid", "journey"], "Midjourney"), (["git", "hub"], "GitHub"), (["hugging", "face"], "Hugging Face"),
         (["stable", "diffusion"], "Stable Diffusion"),
-        (["claude", "code"], "Claude Code"), (["cloud", "code"], "Claude Code"), (["quad", "code"], "Claude Code"),
-    ]
+        (["claude", "code"], "Claude Code"), (["cloud", "code"], "Claude Code"),
+    ] + ["quad", "kad", "cot", "clod", "clawed", "could", "court"].map { ([$0, "code"], "Claude Code") }
     /// Spellings that are no words and mean one name.
     private static let misheard = ["clod": "Claude", "claud": "Claude", "clourd": "Claude", "cload": "Claude",
                                    "clogcode": "Claude Code", "clodcode": "Claude Code", "cloudcode": "Claude Code",
-                                   "claudecode": "Claude Code", "grock": "Grok", "geminar": "Gemini",
+                                   "claudecode": "Claude Code", "cocode": "Claude Code", "clocode": "Claude Code",
+                                   "cloccode": "Claude Code", "clockcode": "Claude Code", "clacode": "Claude Code",
+                                   "kodaks": "Codex", "codax": "Codex", "coldax": "Codex", "coldex": "Codex",
+                                   "grock": "Grok", "geminar": "Gemini", "jamina": "Gemini", "jemina": "Gemini",
                                    "nobook": "Notebook", "crome": "Chrome"]
 
     private static let exact: [String: String] = Dictionary(
@@ -48,6 +51,38 @@ enum SpokenNames {
     static func near(_ word: String) -> String? {
         guard word.count >= 5 else { return nil }
         return all.first { $0.count >= 5 && EnglishSpelling.distance($0, word) <= ($0.count >= 8 ? 2 : 1) }
+    }
+
+    /// Through a loudspeaker "Claude" sounds like one of these to the Chinese
+    /// model and like one of those to the English one. Someone who really says
+    /// "court" is heard by both, so a name needs a word from each.
+    static func isClaude(chinese: String, english: String) -> Bool {
+        let word = chinese.lowercased()
+        return (word.hasPrefix("cl") || ["court", "could", "coud", "cor", "cord", "core", "car"].contains(word))
+            && ["quad", "kad", "cot", "clod", "clawed", "flawed", "klaud", "claude"].contains(english.lowercased())
+    }
+
+    /// Whether both start with the same sound.
+    static func soundsAlike(_ one: String, _ other: String) -> Bool {
+        func sound(_ word: String) -> Character? {
+            word.lowercased().first.map { ["j": "g", "k": "c", "q": "c"][$0] ?? $0 }
+        }
+        return sound(one) == sound(other)
+    }
+
+    /// Small Chinese words between names that were heard as English ones:
+    /// "Google the Antigravity" is "Google 的 Antigravity", "OpenAI Hi
+    /// Anthropic" is "OpenAI 和 Anthropic".
+    static func tidied(_ words: [String], after last: Character?) -> [String] {
+        func isName(_ index: Int) -> Bool { words.indices.contains(index) && name(BilingualMerge.bare(words[index])) != nil }
+        return words.enumerated().compactMap { index, word in
+            guard isName(index + 1) else { return word }
+            let bare = BilingualMerge.bare(word).lowercased()
+            if index == 0, last == "的", ["the", "de", "te", "da", "death", "deth"].contains(bare) { return nil }
+            guard isName(index - 1) else { return word }
+            if ["the", "de", "te"].contains(bare) { return "的" }
+            return ["hi", "he", "ha", "her"].contains(bare) ? "和" : word
+        }
     }
 
     /// Puts names that were heard in pieces back together.
@@ -120,11 +155,19 @@ struct BilingualMerge {
                 let shared = min(word.end, to) - max(word.start, from)
                 if SpokenNames.name(Self.bare(word.text)) != nil {
                     guard shared >= (word.end - word.start) * 0.7 || shared >= length * 0.5 else { return false }
-                    return shared > 0.1 && used.insert(word.start).inserted
+                    // A name spread over a long time may belong to another place.
+                    let fits = word.end - word.start < 1.4
+                        || span.contains { SpokenNames.soundsAlike(Self.bare($0.text), Self.bare(word.text)) }
+                    return fits && shared > 0.1 && used.insert(word.start).inserted
                 }
                 return shared >= (word.end - word.start) * 0.7 && word.middle > from && word.middle < to
             }
-            for word in better(of: span, english: candidates) { Self.append(word, to: &result) }
+            var words = SpokenNames.tidied(better(of: span, english: candidates), after: result.last)
+            // Between Chinese words it is the text for an AI, not the dance.
+            if words.count == 1, Self.bare(words[0]).lowercased() == "prom", span.count < chinese.count {
+                words[0] = words[0].replacingOccurrences(of: "(?i)prom", with: "prompt", options: .regularExpression)
+            }
+            for word in words { Self.append(word, to: &result) }
         }
         // "Meet" after "Google" is heard as a Chinese or English syllable.
         for wrong in ["Google Me", "Google me", "Google Mit", "Google mit", "Google meat"] where result.contains(wrong) {
@@ -139,11 +182,10 @@ struct BilingualMerge {
         // "B" in "the answer is B" is a letter, not "be".
         if span.count == 1, Self.bare(span[0].text).count == 1 { return [span[0].text] }
         let from = span[0].start - 0.15, to = span[span.count - 1].end + 0.1
-        // "Claude" is heard as "cloud" by one model and "quad" by the other.
-        let soundsLikeClaude = span.contains { $0.text.lowercased().hasPrefix("cl") }
         let english = english.map { word in
-            guard soundsLikeClaude, ["quad", "clod", "flawed"].contains(Self.bare(word.text).lowercased()) else { return word }
-            return SpokenWord(text: "Claude", start: word.start, end: word.end, confidence: word.confidence)
+            guard span.contains(where: { SpokenNames.isClaude(chinese: Self.bare($0.text), english: Self.bare(word.text)) }) else { return word }
+            // Two models that hear the same sound are surer than either of them.
+            return SpokenWord(text: "Claude", start: word.start, end: word.end, confidence: max(word.confidence, 0.4))
         }
         var heard = english.filter { word in
             if SpokenNames.name(Self.bare(word.text)) != nil { return word.confidence >= 0.15 }
@@ -157,18 +199,20 @@ struct BilingualMerge {
             let alike = inside && span.contains { Self.isAlike(Self.bare($0.text), bare) }
             return word.confidence >= (alike ? 0.15 : inside ? 0.3 : 0.7) && isWord(bare)
         }
-        // 的 and 案 sound like "the" and "and".
-        let small: Set<String> = ["the", "and", "a", "an", "of", "to", "in"]
+        // 的, 案 and 是 sound like "the", "and" and "she".
+        let small: Set<String> = ["the", "and", "a", "an", "of", "to", "in", "she"]
         func isStray(_ word: SpokenWord?) -> Bool {
-            word.map { $0.confidence < 0.6 && small.contains(Self.bare($0.text).lowercased()) } ?? false
+            word.map { $0.confidence < 0.75 && small.contains(Self.bare($0.text).lowercased()) } ?? false
         }
         while isStray(heard.first) { heard.removeFirst() }
         while isStray(heard.last) { heard.removeLast() }
-        // "Google the Antigravity": the "the" is the start of the name.
-        heard = heard.enumerated().filter { index, word in
-            !(index + 1 < heard.count && word.confidence < 0.7 && small.contains(Self.bare(word.text).lowercased())
-              && SpokenNames.name(Self.bare(heard[index + 1].text)) != nil)
-        }.map(\.element)
+        // Keep the 和 that the English model skipped between two names.
+        for word in span where word.confidence < 0.6 && ["hi", "he", "ha", "her"].contains(Self.bare(word.text).lowercased()) {
+            guard let next = heard.firstIndex(where: { $0.start > word.middle }), next > 0, heard[next - 1].end < word.end,
+                  SpokenNames.name(Self.bare(heard[next].text)) != nil,
+                  SpokenNames.name(Self.bare(heard[next - 1].text)) != nil else { continue }
+            heard.insert(word, at: next)
+        }
         // A word heard for part of the time can't stand in for all of it. The
         // Chinese model counts the silence around a word, so half is enough.
         let spoken = span.reduce(0) { $0 + $1.end - $1.start }
@@ -204,7 +248,7 @@ struct BilingualMerge {
 
     /// `long` starts like `short` and only goes on.
     static func isAlike(_ short: String, _ long: String) -> Bool {
-        short.count >= 4 && long.count > short.count && long.count <= short.count + 3 && long.lowercased().hasPrefix(short.lowercased())
+        (short.count >= 4 || short.lowercased() == "cod") && long.count > short.count && long.count <= short.count + 3 && long.lowercased().hasPrefix(short.lowercased())
     }
 
     static func isLatin(_ text: String) -> Bool {

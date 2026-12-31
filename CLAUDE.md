@@ -10,6 +10,8 @@ Read [`AGENTS.md`](AGENTS.md) first: build commands, code map and conventions.
   and top/bottom edge, mixed Chinese and English captions (`BilingualCaptions.swift`, macOS 26+),
   window mirroring no longer picks the pointer. Checked by program only; the owner's cases are in
   section 23 of the checklist.
+  A GUI test of a beta.12 test build passed 24 of 26 cases (2 undecided); after it came more misheard AI
+  names and a restart when speech brings no words, tested with sound files only.
 
 - `VERSION` is **`1.3.0-beta.11`**: beta.10 plus a review of every feature (contrast on glass,
   whiteboard ink, mirroring, Auto Typing, guide; see the end of the test report). Not hand-tested.
