@@ -67,12 +67,10 @@ GitHub Actions supplies `TEACHLENS_VERSION` from `VERSION`, a release tag, or
 the manual workflow input. Values must contain two or three numeric components,
 such as `1.2` or `1.2.0`; malformed values fail before compilation or signing.
 
-## Signing and notarization (prepared, not in use yet)
+## Signing and notarization
 
-Releases are ad-hoc signed until the Developer ID Application certificate
-exists. Only the account holder can create it.
-
-On the owner's Mac, once the certificate is in the keychain:
+From 1.3.0 on, releases are signed with a Developer ID and notarized on the
+owner's Mac, which holds the certificate. Betas before that were ad-hoc signed.
 
 1. Store the sign-in for Apple's notary service once. It asks for an
    app-specific password: `xcrun notarytool store-credentials teachlens`
@@ -86,9 +84,8 @@ On the owner's Mac, once the certificate is in the keychain:
 On GitHub, set the repository variable `TEACHLENS_NOTARIZE` to `true` and add
 the secrets `DEVELOPER_ID_IDENTITY`, `DEVELOPER_ID_CERTIFICATE_BASE64`,
 `DEVELOPER_ID_CERTIFICATE_PASSWORD`, `APPLE_ID`, `APPLE_TEAM_ID` and
-`APPLE_APP_PASSWORD`. With the first notarized release, replace step 3 of the
-install section in the README, its first FAQ entry, and the requirements table
-with the text in `docs/plans/2026-12-30-release-readiness.md`.
+`APPLE_APP_PASSWORD`. Until then GitHub can only make ad-hoc builds, so publish
+the notarized DMG by hand before `VERSION` changes on `main`.
 
 The release workflow skips a version that is already published, so a release
 made by hand is not built again.
@@ -160,7 +157,7 @@ A `.dmg` is a disk image, not an executable; use `open path/to/file.dmg` rather 
 
 ### Bundle identity: dev vs. official
 
-`Scripts/build-app.sh` normally picks the bundle identity from the signing identity. The GitHub release workflow explicitly overrides the name and bundle ID while using the default ad-hoc signature, so the currently published release is not Developer ID signed or notarized. Privacy (TCC) grants depend on the bundle id **and** code-signing requirement; an ad-hoc rebuild may require permissions to be granted again.
+`Scripts/build-app.sh` normally picks the bundle identity from the signing identity. The GitHub release workflow explicitly overrides the name and bundle ID while using the default ad-hoc signature, so a release built there is not Developer ID signed or notarized until `TEACHLENS_NOTARIZE` is on. Privacy (TCC) grants depend on the bundle id **and** code-signing requirement; an ad-hoc rebuild may require permissions to be granted again.
 
 - **Contributor / ad-hoc build (default):** app bundle `TeachLens (Dev).app`, bundle id `io.github.fw1201.teachlens.dev`, display name “TeachLens (Dev)”, ad-hoc signed. Both the distinct file name and bundle id keep it separate from an installed official `TeachLens.app`, so its Screen Recording grant is its own row in System Settings and the two never clobber each other.
 - **Optional Developer ID build:** pass a real Developer ID identity to use the canonical `io.github.fw1201.teachlens` id with that signature:
@@ -170,7 +167,7 @@ A `.dmg` is a disk image, not an executable; use `open path/to/file.dmg` rather 
     zsh Scripts/build-app.sh release
   ```
 
-Override fields with `TEACHLENS_SIGN_IDENTITY`, `TEACHLENS_BUNDLE_ID`, and `TEACHLENS_DISPLAY_NAME`. A consistent Developer ID signature can provide a stable designated requirement across updates; the current ad-hoc GitHub release does not have that property.
+Override fields with `TEACHLENS_SIGN_IDENTITY`, `TEACHLENS_BUNDLE_ID`, and `TEACHLENS_DISPLAY_NAME`. A consistent Developer ID signature can provide a stable designated requirement across updates; an ad-hoc build does not have that property.
 
 ### Entitlements (camera, microphone, and Speech Recognition)
 

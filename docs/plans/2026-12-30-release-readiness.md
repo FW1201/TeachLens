@@ -17,11 +17,13 @@
 
 ## 需要帳號擁有者處理
 
-- [ ] 冷卻期結束後，建立 Developer ID Application 憑證並存進這台 Mac 的鑰匙圈
-- [ ] 建立 App 專用密碼，執行 `xcrun notarytool store-credentials teachlens`
+- [x] 冷卻期結束後，建立 Developer ID Application 憑證並存進這台 Mac 的鑰匙圈
+- [x] 建立 App 專用密碼，執行 `xcrun notarytool store-credentials teachlens`
 - [ ] 確認 GitHub 帳務狀態，否則 CI 可能不跑
 
 ## 拿掉 beta 前必須通過
+
+2026-12-31：擁有者確認 beta.16 沒問題，決定以 1.3.0 正式版發佈。Keynote／PowerPoint 的畫線與聚光燈已用程式測過；另一台 Mac、線上會議的學生端、真人長時間字幕仍未測。
 
 | 項目 | 為什麼 | 需要 |
 |---|---|---|

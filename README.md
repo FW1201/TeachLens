@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/FW1201/TeachLens/releases/latest">⬇︎ 下載最新版</a> ·
-  <a href="#測試版介面">測試版介面</a> ·
+  <a href="#介面">介面</a> ·
   <a href="#安裝">安裝</a> ·
   <a href="#快速上手">快速上手</a> ·
   <a href="#功能說明">功能說明</a> ·
@@ -32,7 +32,7 @@
 
 ---
 
-## 測試版介面
+## 介面
 
 以下畫面擷取自 macOS 上的 **TeachLens 1.3.0-beta.3** 建置，之後新增的畫筆工具盤、即時標註、截圖小卡尚未補拍（白板 `fa59335`，工具列與講義 `ddcd13a` 之後）。正式版與已發布的測試版可在 GitHub Releases 下載。[正式版](https://github.com/FW1201/TeachLens/releases/latest) · [所有版本](https://github.com/FW1201/TeachLens/releases)
 
@@ -40,7 +40,7 @@
 
 上方工具列可選擇畫筆、形狀、顏色和匯出方式，下方可切換或新增頁面。詳見[多頁白板功能](#7-多頁白板whiteboard)。
 
-<p align="center"><img src="docs/screenshots/19-whiteboard.png" width="820" alt="TeachLens 測試版白板，上方是繪圖工具列，下方是頁碼和新增頁面的控制項"></p>
+<p align="center"><img src="docs/screenshots/19-whiteboard.png" width="820" alt="TeachLens 白板，上方是繪圖工具列，下方是頁碼和新增頁面的控制項"></p>
 
 ### 圖形工具列與對照講義
 
@@ -61,7 +61,7 @@
 | macOS | 14 Sonoma 以上（macOS 26 以上會顯示 Liquid Glass 樣式） |
 | 晶片 | Apple Silicon 與 Intel 皆可（Universal） |
 | 權限 | 螢幕錄製、輸入監控；使用字幕時另需麥克風、語音辨識 |
-| 費用 | 免費、開源（GPL-3.0），只在 GitHub 發佈，不上架 App Store |
+| 費用 | 免費、開源（GPL-3.0），在 GitHub 發佈，經 Apple 公證 |
 
 ---
 
@@ -75,23 +75,11 @@
 
 打開 DMG，把 **TeachLens** 拖到 **Applications（應用程式）**。
 
-### 3. 第一次開啟（略過 Gatekeeper）
+### 3. 第一次開啟
 
-TeachLens 是開源免費版本，沒有付費向 Apple 公證，第一次開啟會被系統擋下。任選一種方式：
+雙擊 TeachLens，系統會問是否要打開從網路下載的 App，按 **打開** 即可。TeachLens 經 Apple 公證，不需要到系統設定強制打開，也不用輸入終端機指令。
 
-- **方法 A（系統設定，不用打指令）**
-  1. 先雙擊 TeachLens 一次，出現被擋的訊息就按「完成」。
-  2. 打開 **系統設定 ▸ 隱私權與安全性**，捲到最下面的「安全性」區塊。
-  3. 按「已阻擋 TeachLens…」旁的 **強制打開（Open Anyway）**，輸入密碼或用 Touch ID 確認，再按 **打開**。
-- **方法 B（終端機一行指令）**：打開「終端機」，貼上：
-
-  ```bash
-  xattr -dr com.apple.quarantine "/Applications/TeachLens.app"
-  ```
-
-> macOS 15 Sequoia 以後，「右鍵 ▸ 打開」已無法略過這個限制，請用上面兩種方法。macOS 14 仍可用右鍵 ▸ 打開。
-
-> 若出現「已損毀，無法打開」，同樣用方法 B 解決；這是未公證 App 的系統提示，不是檔案真的壞掉。
+從 1.3.0 beta 或更早版本更新的人，需要重新允許一次權限。
 
 ### 4. 開啟權限
 
@@ -384,7 +372,7 @@ TeachLens 沒有 Dock 圖示，執行後在**畫面右上角選單列**出現金
 ## 常見問題
 
 **下載後被 Mac 擋下、無法打開或顯示「已損毀」？**
-這是未經 Apple 公證的開源 App 的正常提示，檔案沒有壞。到 **系統設定 ▸ 隱私權與安全性**，按 TeachLens 旁的 **強制打開**；或在終端機執行 `xattr -dr com.apple.quarantine "/Applications/TeachLens.app"`。詳見 [安裝步驟 3](#3-第一次開啟略過-gatekeeper)。
+請確認是從本專案的 Releases 頁面下載，並重新下載一次。1.3.0 beta 與更早的版本未經公證，請改用最新版。
 
 **按鍵沒有顯示？**
 確認「輸入監控」已開啟 TeachLens，並**重新開啟 App**。選單列 ▸ 總覽與測試 可檢查狀態。預設只顯示快捷鍵，單純打字不會出現；要顯示全部，到 設定 ▸ 按鍵與游標 改成「每個鍵」。
