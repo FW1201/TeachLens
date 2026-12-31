@@ -1,3 +1,4 @@
+#if DEBUG
 import Foundation
 
 /// Which shortcuts the engine shows, in the situations a real class produces:
@@ -181,3 +182,4 @@ enum KeystrokeAccuracySelfTests {
         try expect(shown(e, 4.4) == [[command, "KeyV"]], "Typing should not evict history, got \(shown(e, 4.4))")
     }
 }
+#endif

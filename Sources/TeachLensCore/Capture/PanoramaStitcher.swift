@@ -1447,9 +1447,6 @@ public enum PanoramaStitcher {
             acceptedSteps.append(absStep)
             referenceLuma = curLuma
             referenceConstantFraction = curConstantFraction
-            if ProcessInfo.processInfo.environment["TEACHLENS_PANO_LOG"] != nil {
-                FileHandle.standardError.write("accept i=\(i) dx=\(shift.dx) dy=\(shift.dy)\n".data(using: .utf8)!)
-            }
         }
 
         var minX = 0, minY = 0, maxX = w, maxY = h

@@ -11,7 +11,7 @@ Building, testing, signing and releasing TeachLens. For installation and usage s
 | `Sources/TeachLensCore/Spotlight/` | Spotlight, cursor highlight |
 | `Sources/TeachLensCore/Captions/` | Live captions (Speech framework), transcript and SRT/VTT export |
 | `Sources/TeachLensCore/Modes/` | Course-mode presets |
-| `Sources/TeachLensCore/SelfTest/` | `swift run TeachLensSelfTest` checks (no window server needed for most) |
+| `Sources/TeachLensCore/SelfTest/` | `swift run TeachLensSelfTest` checks (no window server needed for most); compiled in debug builds only, so none of it ships |
 | `Legacy/keyviz/` | Original Keyviz (Tauri) source kept as the porting reference |
 
 ## CI and releases

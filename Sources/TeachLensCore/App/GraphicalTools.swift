@@ -7,7 +7,6 @@ enum GraphicalToolsLayout {
     /// Icon (30) plus a 10 pt glass rim on each side: snug around the icons.
     static let width: CGFloat = 50
     static let collapsedHeight: CGFloat = 56
-    static let maxExpandedHeight: CGFloat = 600
     /// Room kept above the launcher so the column always has space to open.
     static let minimumRoomAbove: CGFloat = 190
     /// Default dock distance from the screen corner.
@@ -724,6 +723,15 @@ private struct GraphicalToolsView: View {
     @ViewBuilder private var recordItems: some View {
         item(L10n.t("Entire Screen", "全螢幕"), "display", .toggleRecording(region: false))
         item(L10n.t("Region", "區域"), "rectangle.dashed", .toggleRecording(region: true))
+        Divider()
+        Toggle(L10n.t("Include My Picture", "加入我的頭像"), isOn: Binding(
+            get: { UserDefaultsSettingsStore().load().webcamEnabled },
+            set: { value in
+                let store = UserDefaultsSettingsStore()
+                var settings = store.load()
+                settings.webcamEnabled = value
+                store.save(settings)
+            }))
     }
 
     /// An unpinned tool as a "More" entry.

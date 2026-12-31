@@ -1,3 +1,4 @@
+#if DEBUG
 import AppKit
 import SwiftUI
 
@@ -1013,6 +1014,27 @@ public enum SelfTestRunner {
         try expect(unchanged == CGPoint(x: 100, y: 200), "Expected unchanged origin when cursor hasn't moved, got \(unchanged)")
 
         // Move the cursor by (+50, -70); the window origin should move the same.
+        // The teacher's picture: a circle in the bottom left corner.
+        let picture = AppSettings.defaults
+        try expect(picture.webcamPosition == 2 && picture.webcamShape == 3, "The picture should start as a circle at the bottom left")
+        let screen = CGRect(x: 100, y: 50, width: 1920, height: 1080)
+        let circle = WebcamOverlayController.overlayFrame(area: screen, position: .bottomLeft, size: .small, shape: .circle,
+                                                          cameraAspectRatio: 16.0 / 9)
+        try expect(circle == CGRect(x: 120, y: 70, width: 288, height: 288), "Unexpected picture frame \(circle)")
+        let suite = "TeachLensSelfTest.webcam.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suite) else { throw SelfTestError.failure("defaults") }
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = UserDefaultsSettingsStore(defaults: defaults)
+        for (key, value) in ["webcamPosition": 3, "webcamSize": 1, "webcamShape": 0] { defaults.set(value, forKey: key) }
+        try expect(store.load().webcamShape == 3, "A picture that was never used should become the circle")
+        defaults.set(true, forKey: "webcamEnabled")
+        try expect(store.load().webcamShape == 0, "A picture in use should keep its look")
+        defaults.set(false, forKey: "webcamEnabled")
+        var chosen = store.load()
+        (chosen.webcamPosition, chosen.webcamSize, chosen.webcamShape) = (3, 1, 0)
+        store.save(chosen)
+        try expect(store.load().webcamShape == 0, "A look chosen since then should stay")
+
         let moved = WebcamOverlayController.draggedWindowOrigin(mouseOnScreen: CGPoint(x: 190, y: 160), grabOffset: grabOffset)
         try expect(moved == CGPoint(x: 150, y: 130), "Expected dragged origin to track the cursor, got \(moved)")
     }
@@ -2268,3 +2290,4 @@ private extension Array {
         }
     }
 }
+#endif

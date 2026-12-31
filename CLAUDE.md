@@ -10,6 +10,8 @@ Read [`AGENTS.md`](AGENTS.md) first: build commands, code map and conventions.
   and top/bottom edge, mixed Chinese and English captions (`BilingualCaptions.swift`, macOS 26+),
   window mirroring no longer picks the pointer. Checked by program only; the owner's cases are in
   section 23 of the checklist.
+  The teacher's picture in recordings is a circle at the bottom left; the cursor ring turns blue (left) or
+  red (right) while a button is down; self-tests are compiled in debug builds only. Not tried with a camera.
   A GUI test of a beta.12 test build passed 24 of 26 cases (2 undecided); after it came more misheard AI
   names and a restart when speech brings no words, tested with sound files only.
 

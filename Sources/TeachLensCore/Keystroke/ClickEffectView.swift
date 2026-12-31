@@ -3,18 +3,17 @@ import QuartzCore
 
 /// The rings that show students where the pointer clicks. A ring appears the
 /// moment a button goes down, stays under the pointer while it is held or
-/// dragged, and fades when it is released. It never changes size. With the
-/// highlight ring on, the fading ring stays centred on it; otherwise it marks
-/// where the click was.
+/// dragged, and fades where it is released. It never changes size. While the
+/// highlight ring is on, that one shows clicks instead, by its colour.
 ///
 /// Drawn with Core Animation in its own view: a click never waits for the
 /// keystroke pills to be laid out, and never inherits their animation.
 @MainActor
 final class ClickEffectView: NSView {
-    /// Blue for the left button, orange for the others. Each ring also has a
+    /// Blue for the left button, red for the others. Each ring also has a
     /// white edge, so one of the two always stands out from the background.
     static let primaryColor = CGColor(srgbRed: 0.0, green: 0.44, blue: 1.0, alpha: 1)
-    static let secondaryColor = CGColor(srgbRed: 0.93, green: 0.42, blue: 0.0, alpha: 1)
+    static let secondaryColor = CGColor(srgbRed: 0.90, green: 0.11, blue: 0.14, alpha: 1)
     static let radius: CGFloat = 22
     /// A quick click still shows its ring this long before it fades.
     static let minimumPress: CFTimeInterval = 0.12
@@ -26,11 +25,6 @@ final class ClickEffectView: NSView {
         let followsPointer: Bool
     }
     private var presses: [String: Press] = [:]
-    /// Released rings that are still fading.
-    private var fading: [CALayer] = []
-
-    /// Where the pointer was last followed to, in this view.
-    private(set) var center: CGPoint?
 
     var isPressing: Bool { !presses.isEmpty }
 
@@ -72,18 +66,6 @@ final class ClickEffectView: NSView {
         CATransaction.commit()
     }
 
-    /// Keeps every ring on the pointer, fading ones included, in the same
-    /// frame as the highlight ring.
-    func follow(_ point: CGPoint) {
-        center = point
-        guard !presses.isEmpty || !fading.isEmpty else { return }
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        for press in presses.values where press.followsPointer { press.ring.position = point }
-        for ring in fading { ring.position = point }
-        CATransaction.commit()
-    }
-
     func release(_ button: String) {
         guard let press = presses.removeValue(forKey: button) else { return }
         let ring = press.ring
@@ -99,19 +81,17 @@ final class ClickEffectView: NSView {
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        if press.followsPointer { fading.append(ring) }
         ring.opacity = 0
         ring.add(fade, forKey: "release")
         CATransaction.commit()
         // Not a completion block: that one comes early by the wait above, and
         // the ring would stay behind for its last moments.
         let end = fade.beginTime + fade.duration - now
-        DispatchQueue.main.asyncAfter(deadline: .now() + end) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + end) {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             ring.removeFromSuperlayer()
             CATransaction.commit()
-            self?.fading.removeAll { $0 === ring }
         }
     }
 
@@ -123,7 +103,6 @@ final class ClickEffectView: NSView {
 
     func clear() {
         presses = [:]
-        fading = []
         layer?.sublayers?.forEach { $0.removeFromSuperlayer() }
     }
 

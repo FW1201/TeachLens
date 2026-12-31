@@ -1,3 +1,4 @@
+#if DEBUG
 import AppKit
 import AVFoundation
 
@@ -278,3 +279,4 @@ private final class ScreenPermissionStub: PermissionService {
     func requestCameraAccess(completion: (@MainActor @Sendable () -> Void)?) {}
     func openCameraSettings() {}
 }
+#endif

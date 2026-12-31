@@ -114,9 +114,9 @@ final class SpotlightController: NSObject, NSMenuItemValidation {
     private let surroundLayers = (0..<4).map { _ in CALayer() }
     private let rimLayer = CAShapeLayer()
     private let haloLayer = CAShapeLayer()
-    /// Click rings while the highlight ring is on: in the same window, so the
-    /// two can never be a frame apart.
-    private let ringClicks = ClickEffectView(frame: .zero)
+    /// The button held down now: it gives the highlight ring its colour.
+    private var heldButton: MouseButton?
+    private var heldSince: TimeInterval = 0
     /// Moves the layers while something is on screen.
     private var displayLink: CADisplayLink?
     /// Notices that the pointer started moving again.
@@ -144,9 +144,8 @@ final class SpotlightController: NSObject, NSMenuItemValidation {
     var isShowing: Bool { spotlightOn && !suspended }
 
     var onHotkeyChange: (() -> Void)?
-    private var showsRing: Bool { settings.highlightEnabled && !suspended }
-    /// Where click rings belong while the highlight ring is on screen.
-    var clickRings: ClickEffectView? { showsRing && panel != nil ? ringClicks : nil }
+    /// The highlight ring is on screen, and shows clicks by its colour.
+    var showsRing: Bool { settings.highlightEnabled && !suspended }
 
     /// Live zoom covers the screen; the ring and the spotlight go above it.
     private static let ordinaryLevel = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue - 2)
@@ -284,7 +283,6 @@ final class SpotlightController: NSObject, NSMenuItemValidation {
         } else {
             panel?.orderOut(nil)
         }
-        if !showsRing { ringClicks.clear() }
         stopTracking()
         if showsSomething {
             startWaiting()
@@ -304,6 +302,7 @@ final class SpotlightController: NSObject, NSMenuItemValidation {
         let timer = Timer(timeInterval: 0.2, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.makeRoomForDialog()
+                self?.releaseMissedButton()
                 guard let self, !self.tracking, NSEvent.mouseLocation != self.lastPoint else { return }
                 self.startTracking()
             }
@@ -319,6 +318,73 @@ final class SpotlightController: NSObject, NSMenuItemValidation {
             MainActor.assumeIsolated { self?.startTracking() }
             return event
         }) { wakeMonitors.append(local) }
+        guard showsRing else { return }
+        let buttons: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .leftMouseUp, .rightMouseUp]
+        if let global = NSEvent.addGlobalMonitorForEvents(matching: buttons, handler: { [weak self] event in
+            MainActor.assumeIsolated { self?.mouseButton(event.type) }
+        }) { wakeMonitors.append(global) }
+        if let local = NSEvent.addLocalMonitorForEvents(matching: buttons, handler: { [weak self] event in
+            MainActor.assumeIsolated { self?.mouseButton(event.type) }
+            return event
+        }) { wakeMonitors.append(local) }
+    }
+
+    // MARK: Clicks
+
+    enum MouseButton { case left, right }
+
+    /// Yellow (or the colour the teacher chose) at rest, blue while the left
+    /// button is down, red for the right one.
+    static func ringColor(_ button: MouseButton?, resting: HighlightColor) -> CGColor {
+        switch button {
+        case nil: return resting.nsColor.cgColor
+        case .left: return ClickEffectView.primaryColor
+        case .right: return ClickEffectView.secondaryColor
+        }
+    }
+
+    private func mouseButton(_ type: NSEvent.EventType) {
+        switch type {
+        case .leftMouseDown: hold(.left)
+        case .rightMouseDown: hold(.right)
+        case .leftMouseUp: release(.left)
+        case .rightMouseUp: release(.right)
+        default: break
+        }
+    }
+
+    private func hold(_ button: MouseButton) {
+        heldButton = button
+        heldSince = ProcessInfo.processInfo.systemUptime
+        colorRing()
+    }
+
+    /// A quick click still shows its colour for a moment.
+    private func release(_ button: MouseButton) {
+        guard heldButton == button else { return }
+        let since = heldSince
+        let wait = since + ClickEffectView.minimumPress - ProcessInfo.processInfo.systemUptime
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(0, wait)) { [weak self] in
+            // Pressed again meanwhile: that click decides.
+            guard let self, self.heldSince == since else { return }
+            self.heldButton = nil
+            self.colorRing()
+        }
+    }
+
+    /// Menus and window drags can swallow the event that lets go.
+    private func releaseMissedButton() {
+        guard let heldButton, NSEvent.pressedMouseButtons & (heldButton == .left ? 1 : 2) == 0 else { return }
+        release(heldButton)
+    }
+
+    private func colorRing() {
+        let color = Self.ringColor(heldButton, resting: settings.highlightColor)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        haloLayer.strokeColor = color.copy(alpha: 0.95)
+        haloLayer.fillColor = color.copy(alpha: heldButton == nil ? 0.22 : 0.3)
+        CATransaction.commit()
     }
 
     /// TeachLens's own questions lie under the dimming and would be hard to read.
@@ -332,6 +398,8 @@ final class SpotlightController: NSObject, NSMenuItemValidation {
         wakeTimer = nil
         wakeMonitors.forEach(NSEvent.removeMonitor)
         wakeMonitors = []
+        heldButton = nil
+        colorRing()
     }
 
     private func startTracking() {
@@ -423,13 +491,7 @@ final class SpotlightController: NSObject, NSMenuItemValidation {
         haloLayer.lineWidth = 3
         // The spotlight fades in from nothing (see fadeSpotlight).
         dimLayer.opacity = 0
-        let content = NSView(frame: view.frame)
-        for part in [view, ringClicks] {
-            part.frame = content.bounds
-            part.autoresizingMask = [.width, .height]
-            content.addSubview(part)
-        }
-        panel.contentView = content
+        panel.contentView = view
         self.panel = panel
         applyScale()
     }
@@ -459,11 +521,9 @@ final class SpotlightController: NSObject, NSMenuItemValidation {
         rimLayer.strokeColor = NSColor.white.withAlphaComponent(0.35).cgColor
         rimLayer.lineWidth = 2
 
-        let color = settings.highlightColor.nsColor
+        colorRing()
         let r = settings.highlightDiameter / 2
         haloLayer.path = CGPath(ellipseIn: CGRect(x: -r, y: -r, width: r * 2, height: r * 2), transform: nil)
-        haloLayer.strokeColor = color.withAlphaComponent(0.95).cgColor
-        haloLayer.fillColor = color.withAlphaComponent(0.22).cgColor
         dimLayer.isHidden = !(spotlightOn || fadingOut)
         haloLayer.isHidden = !settings.highlightEnabled || suspended
         CATransaction.commit()
@@ -481,7 +541,6 @@ final class SpotlightController: NSObject, NSMenuItemValidation {
         CATransaction.setDisableActions(true)
         dimLayer.position = CGPoint(x: (p.x * scale).rounded() / scale, y: (p.y * scale).rounded() / scale)
         haloLayer.position = p
-        ringClicks.follow(p)
         CATransaction.commit()
     }
 

@@ -1,3 +1,4 @@
+#if DEBUG
 import AppKit
 
 /// Self-tests for TeachLens's teaching features beyond keystrokes.
@@ -854,3 +855,4 @@ enum TeachingSelfTests {
         try expect(decoded.dimming == SpotlightSettings().dimming, "Missing keys should use defaults")
     }
 }
+#endif

@@ -147,9 +147,9 @@ final class WebcamOverlayController {
         guard permissionService.cameraStatus() == .granted,
               let camera = VideoDevices.camera(forID: settings.webcamDeviceID) else { return }
 
-        let position = Position(rawValue: settings.webcamPosition) ?? .bottomRight
-        let size = Size(rawValue: settings.webcamSize) ?? .medium
-        let shape = Shape(rawValue: settings.webcamShape) ?? .rectangle
+        let position = Position(rawValue: settings.webcamPosition) ?? .bottomLeft
+        let size = Size(rawValue: settings.webcamSize) ?? .small
+        let shape = Shape(rawValue: settings.webcamShape) ?? .circle
 
         let session = AVCaptureSession()
         session.sessionPreset = .high
@@ -168,7 +168,13 @@ final class WebcamOverlayController {
         let previewLayer = AVCaptureVideoPreviewLayer(session: session)
         previewLayer.videoGravity = .resizeAspectFill
 
-        let frame = overlayFrame(
+        // As the class would see the teacher: writing held up stays readable.
+        if let connection = previewLayer.connection, connection.isVideoMirroringSupported {
+            connection.automaticallyAdjustsVideoMirroring = false
+            connection.isVideoMirrored = false
+        }
+
+        let frame = Self.overlayFrame(
             area: area,
             position: position,
             size: size,
@@ -206,6 +212,8 @@ final class WebcamOverlayController {
 
         if canWaitForFirstFrame {
             let receivedFrame = await frameOutput.waitForFirstFrame(timeoutNanoseconds: 2_000_000_000)
+            // Only the first frame was needed; the preview draws the rest.
+            readinessOutput.connection(with: .video)?.isEnabled = false
             if receivedFrame {
                 await settlePreview(window: window, contentView: contentView)
             }
@@ -229,6 +237,11 @@ final class WebcamOverlayController {
     private func applyShape(_ shape: Shape, to layer: CALayer, size: Size, bounds: CGRect) {
         layer.masksToBounds = true
         layer.cornerRadius = cornerRadius(for: shape, size: size, bounds: bounds)
+        if shape == .circle, size != .fullScreen {
+            // A white frame keeps the face apart from whatever lies behind it.
+            layer.borderColor = CGColor(gray: 1, alpha: 1)
+            layer.borderWidth = max(3, bounds.width * 0.016)
+        }
     }
 
     private func cornerRadius(for shape: Shape, size: Size, bounds: CGRect) -> CGFloat {
@@ -255,11 +268,12 @@ final class WebcamOverlayController {
         return CGFloat(dimensions.width) / CGFloat(dimensions.height)
     }
 
-    private func overlayFrame(area: CGRect, position: Position, size: Size, shape: Shape, cameraAspectRatio: CGFloat) -> CGRect {
+    static func overlayFrame(area: CGRect, position: Position, size: Size, shape: Shape, cameraAspectRatio: CGFloat) -> CGRect {
         guard let widthFraction = size.widthFraction else {
             return area // full screen fills the recorded area
         }
-        let margin: CGFloat = 8
+        // A circle needs more air around it than a box in the corner.
+        let margin: CGFloat = shape == .circle ? 20 : 8
         var width = area.width * widthFraction
         var height = shape.isSquare ? width : width / max(cameraAspectRatio, 0.01)
         // Clamp to fit within the recorded area (minus margins) for small regions.

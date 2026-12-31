@@ -1,3 +1,4 @@
+#if DEBUG
 import AVFoundation
 import AppKit
 
@@ -233,3 +234,4 @@ enum RecordingSelfTests {
                    "sound after an unplugged microphone should stay in its place: \(tenths)")
     }
 }
+#endif

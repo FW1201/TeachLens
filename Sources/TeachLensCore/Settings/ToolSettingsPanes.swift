@@ -791,8 +791,8 @@ struct RecordToolPane: View {
                 }
                 .disabled(!model.noiseCancellationSupported)
             }
-            Section(L10n.t("Webcam overlay", "相機子母畫面")) {
-                Toggle(L10n.t("Show the webcam in recordings", "錄影時顯示相機畫面"),
+            Section(L10n.t("Your picture", "頭像（相機畫面）")) {
+                Toggle(L10n.t("Show my picture in recordings", "錄影時顯示我的頭像"),
                        isOn: model.binding(\.webcamEnabled) { on in if on { model.requestCamera() } })
                 Picker(L10n.t("Camera", "相機"), selection: model.binding(\.webcamDeviceID)) {
                     ForEach(model.cameras, id: \.id) { camera in

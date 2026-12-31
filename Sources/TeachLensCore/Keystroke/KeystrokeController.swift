@@ -13,9 +13,9 @@ final class KeystrokeController: NSObject, NSMenuItemValidation {
     private var tap: KeystrokeTap?
     private var panel: NSPanel?
     private var clicks: ClickEffectView?
-    /// The click rings drawn with the highlight ring, while that is on.
-    var highlightRings: () -> ClickEffectView? = { nil }
-    private var everyRing: [ClickEffectView] { [clicks, highlightRings()].compactMap { $0 } }
+    /// While the highlight ring is on it shows clicks by its own colour, and a
+    /// second ring would only be in the way.
+    var highlightShowsClicks: () -> Bool = { false }
     private var timer: Timer?
     /// The panel's screen in CoreGraphics global coordinates (top-left origin).
     private var screenFrame: CGRect = .zero
@@ -176,7 +176,7 @@ final class KeystrokeController: NSObject, NSMenuItemValidation {
         engine.reset()
         setControlAlone(false)
         model.groups = []
-        everyRing.forEach { $0.clear() }
+        clicks?.clear()
         panel?.orderOut(nil)
         updateModifierTap()
         TeachingState.changed()
@@ -249,7 +249,6 @@ final class KeystrokeController: NSObject, NSMenuItemValidation {
         }
     }
 
-    /// The display groups the demo produces, for self-tests.
     /// The combination on screen at the end of each step of the demo (a
     /// pause of more than half a second ends a step), for self-tests.
     static func demoGroups() -> [KeystrokeDisplayGroup] {
@@ -272,7 +271,7 @@ final class KeystrokeController: NSObject, NSMenuItemValidation {
     /// Ticks ten times a second while something is held or shown, and twice a
     /// second otherwise (only to notice password fields).
     private func updateTimer() {
-        let busy = !engine.groups.isEmpty || !engine.pressedKeys.isEmpty || !model.groups.isEmpty || everyRing.contains { $0.isPressing }
+        let busy = !engine.groups.isEmpty || !engine.pressedKeys.isEmpty || !model.groups.isEmpty || clicks?.isPressing == true
         if !busy, !isActive, Self.now() >= demoEndsAt {
             timer?.invalidate()
             timer = nil
@@ -309,7 +308,7 @@ final class KeystrokeController: NSObject, NSMenuItemValidation {
     private func releaseStuckInput(heldFor minimum: TimeInterval = 0.5) {
         guard Self.now() >= demoEndsAt else { return }
         let buttons = NSEvent.pressedMouseButtons
-        if buttons == 0 { everyRing.forEach { $0.releaseAll(heldFor: minimum) } }
+        if buttons == 0 { clicks?.releaseAll(heldFor: minimum) }
         guard !engine.pressedKeys.isEmpty else { return }
         engine.releaseStuckKeys(at: Self.now(), heldFor: minimum) { KeyCodeMap.isHeld($0, mouseButtons: buttons) }
     }
@@ -412,21 +411,18 @@ final class KeystrokeController: NSObject, NSMenuItemValidation {
         case .mouseDown(let button):
             followPointer(x: input.x, y: input.y)
             // With a fixed shared screen, clicks on the other display are not shown.
-            guard settings.showClickRipples, let clicks, screenFrame.contains(CGPoint(x: input.x, y: input.y)) else { return }
+            guard settings.showClickRipples, !highlightShowsClicks(), let clicks, screenFrame.contains(CGPoint(x: input.x, y: input.y)) else { return }
             let target = Self.clickTarget(x: input.x, y: input.y)
             if target == .tool { return }
-            let rings = highlightRings()
-            (rings ?? clicks).press(button, at: rings?.center ?? panelPoint(input),
-                                    color: button == KeyName.mouseLeft ? ClickEffectView.primaryColor : ClickEffectView.secondaryColor,
-                                    scale: CGFloat(min(max(settings.scale, 0.8), 2)), followsPointer: target == .ordinary)
+            clicks.press(button, at: panelPoint(input),
+                         color: button == KeyName.mouseLeft ? ClickEffectView.primaryColor : ClickEffectView.secondaryColor,
+                         scale: CGFloat(min(max(settings.scale, 0.8), 2)), followsPointer: target == .ordinary)
         case .mouseDragged:
-            guard everyRing.contains(where: { $0.isPressing }) else { return }
+            guard let clicks, clicks.isPressing else { return }
             followPointer(x: input.x, y: input.y)
-            clicks?.move(to: panelPoint(input))
-            // The highlight ring takes these along; the pen lets go of them.
-            if let rings = highlightRings() { rings.move(to: rings.center ?? panelPoint(input)) }
+            clicks.move(to: panelPoint(input))
         case .mouseUp(let button):
-            everyRing.forEach { $0.release(button) }
+            clicks?.release(button)
         case .keyDown, .keyUp, .scroll:
             break
         }

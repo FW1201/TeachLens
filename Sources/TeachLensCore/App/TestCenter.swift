@@ -112,7 +112,7 @@ final class TestCenter: ObservableObject {
                             purpose: L10n.t("Live captions", "即時字幕"),
                             state: speech, needsRelaunch: false),
             PermissionCheck(id: "camera", title: L10n.t("Camera (optional)", "相機（選用）"),
-                            purpose: L10n.t("Webcam picture-in-picture in recordings", "錄影時的相機子母畫面"),
+                            purpose: L10n.t("Your picture in recordings", "錄影時的頭像"),
                             state: state(permissionService.cameraStatus()), needsRelaunch: false),
         ]
         #if !TEACHLENS_APP_STORE

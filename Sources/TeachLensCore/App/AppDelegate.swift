@@ -121,7 +121,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         modeCoordinator.onToggleSpotlight = { [weak spotlightController] in
             spotlightController?.toggleSpotlight()
         }
-        keystrokeController.highlightRings = { [weak spotlightController] in spotlightController?.clickRings }
+        keystrokeController.highlightShowsClicks = { [weak spotlightController] in spotlightController?.showsRing ?? false }
         liveZoomObserver = NotificationCenter.default.addObserver(
             forName: ZoomCanvasView.liveZoomFollowing, object: nil, queue: nil
         ) { [weak spotlightController] note in
