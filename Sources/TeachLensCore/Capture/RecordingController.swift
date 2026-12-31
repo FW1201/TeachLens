@@ -651,6 +651,70 @@ final class RecordingController {
         self.webcam = WebcamOverlayController(permissionService: permissionService)
     }
 
+    /// The teacher's picture, shown for as long as it is switched on.
+    var pictureHidden: Bool { get { webcam.isHidden } set { webcam.isHidden = newValue } }
+    /// Zoom, drawing or a selection is using the mouse.
+    var mouseIsBusy = false { didSet { webcam.letsClicksThrough = mouseIsBusy || isSelectingRegion } }
+    private var isSelectingRegion = false { didSet { webcam.letsClicksThrough = mouseIsBusy || isSelectingRegion } }
+
+    /// Follows the settings. `explain` answers the teacher who just switched it.
+    func updatePicture(explain: Bool = false) {
+        let settings = settingsStore.load()
+        guard settings.webcamEnabled else { return webcam.stop() }
+        let area = recordingDisplay.map { recordedArea(display: $0, region: recordingSourceRect) }
+        Task { @MainActor in
+            let shown = await webcam.show(settings: settings, recordedArea: area)
+            guard explain, settingsStore.load().webcamEnabled else { return }
+            if !shown {
+                let denied = permissionService.cameraStatus() == .denied
+                GlassToast.shared.show(symbol: "video.slash.fill",
+                                       title: L10n.t("The camera can’t be shown", "無法顯示相機畫面"),
+                                       message: denied ? L10n.t("Allow TeachLens to use the camera.", "請允許 TeachLens 使用相機。")
+                                           : L10n.t("No camera was found, or another app is using it.", "找不到相機，或其他 App 正在使用。"),
+                                       tint: .orange,
+                                       action: denied ? GlassToast.Action(title: L10n.t("Allow…", "允許…")) { [permissionService] in
+                                           permissionService.openCameraSettings()
+                                       } : nil, duration: 6)
+            } else if webcam.isHidden {
+                GlassToast.shared.show(symbol: "eye.slash", title: L10n.t("All overlays are hidden", "畫面提示目前是隱藏的"),
+                                       message: L10n.t("Your picture appears when you bring them back.", "恢復畫面提示後，頭像就會出現。"))
+            } else if webcam.isShowing {
+                GlassToast.shared.show(symbol: "person.crop.circle.fill",
+                                       title: L10n.t("Your picture is on", "已顯示你的頭像"),
+                                       message: L10n.t("Drag it anywhere. It is part of recordings.", "可拖到任何位置，錄影時會一起錄進去。"),
+                                       tint: .green, duration: 4)
+            }
+        }
+    }
+
+    /// At launch: brings the picture back, without asking for anything.
+    func restorePicture() {
+        guard permissionService.cameraStatus() == .granted else { return }
+        updatePicture()
+    }
+
+    func updatePictureIfShowing() {
+        if webcam.isShowing { updatePicture() }
+    }
+
+    func pictureMoved() {
+        var settings = settingsStore.load()
+        settings.webcamPosition = WebcamOverlayController.Position.dragged.rawValue
+        settingsStore.save(settings)
+    }
+
+    func cameraConnected() {
+        if !webcam.isShowing { restorePicture() }
+    }
+
+    func cameraDisconnected(_ device: AVCaptureDevice) {
+        guard webcam.isUsing(device) else { return }
+        webcam.stop()
+        GlassToast.shared.show(symbol: "video.slash.fill", title: L10n.t("The camera was disconnected", "相機已中斷連接"),
+                               message: L10n.t("Your picture comes back when it is connected again.", "接回後頭像會自動恢復。"),
+                               tint: .orange, duration: 5)
+    }
+
     /// Toggles recording. When starting, `region` chooses whole-screen vs. a
     /// dragged region. `onStateChange(true/false)` reports start/stop.
     func toggle(region: Bool, onStateChange: @escaping (Bool) -> Void) {
@@ -740,8 +804,10 @@ final class RecordingController {
 
     private func start(region: Bool, on display: DisplayDescriptor) {
         if region {
+            isSelectingRegion = true
             selectRegion(on: display) { [weak self] rect in
                 guard let self else { return }
+                self.isSelectingRegion = false
                 guard let rect else {
                     self.isStartingRecording = false
                     return
@@ -768,7 +834,7 @@ final class RecordingController {
         Task { @MainActor in
             let settings = self.settingsStore.load()
             let area = self.recordedArea(display: display, region: sourceRect)
-            await self.webcam.start(settings: settings, area: area)
+            await self.webcam.show(settings: settings, recordedArea: area)
             if settings.recordCountdown, await !self.countdown.run(over: area) {
                 // Pressed again before it began: nothing was recorded.
                 self.cleanup()
@@ -1058,7 +1124,7 @@ final class RecordingController {
                 engine?.appendVideoImageAtEnd(RecordingImageFrame(image: image, presentationTime: Self.captureClock))
             }
             engine?.appendBlackVideoFrameIfNeeded(presentationTime: Self.captureClock)
-            self.webcam.stop()
+            self.updatePicture()
             await engine?.waitForQueuedAppends()
             engine?.finish { url in
                 Task { @MainActor in
@@ -1342,7 +1408,7 @@ final class RecordingController {
         isStoppingRecording = false
         countdown.hide()
         hideBorder()
-        webcam.stop()
+        updatePicture()
         isRecording = false
     }
 

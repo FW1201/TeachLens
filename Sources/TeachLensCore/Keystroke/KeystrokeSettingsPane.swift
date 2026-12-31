@@ -34,7 +34,7 @@ struct KeystrokeSettingsPane: View {
                 Toggle(L10n.t("Include mouse clicks in shortcuts", "快捷鍵包含滑鼠點擊"), isOn: $draft.showMouseEvents)
                 Toggle(isOn: $draft.showClickRipples) {
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(L10n.t("Click ripples at the pointer", "點擊時顯示光圈"))
+                        Text(L10n.t("Click rings at the pointer", "點擊時顯示光圈"))
                         if !draft.enabled {
                             Text(L10n.t("Turn on “Show keystrokes on screen” first.", "需先開啟「在畫面上顯示按鍵」。"))
                                 .font(.caption).foregroundStyle(.secondary)

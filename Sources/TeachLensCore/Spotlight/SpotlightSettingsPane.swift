@@ -38,13 +38,15 @@ struct SpotlightSettingsPane: View {
             }
             Section {
                 Toggle(L10n.t("Cursor highlight ring", "游標光圈"), isOn: $draft.highlightEnabled)
-                Picker(L10n.t("Ring color", "光圈顏色"), selection: $draft.highlightColor) {
+                Picker(L10n.t("Ring color at rest", "平時的顏色"), selection: $draft.highlightColor) {
                     ForEach(HighlightColor.allCases, id: \.self) { Text($0.title).tag($0) }
                 }
                 slider(L10n.t("Ring size", "光圈大小"), "\(Int(draft.highlightDiameter)) pt") {
                     Slider(value: $draft.highlightDiameter, in: 30...120, step: 2)
                 }
-                Toggle(L10n.t("Shake the mouse to find the cursor", "搖動滑鼠找游標"), isOn: $draft.shakeToFind)
+                Text(L10n.t("The ring turns blue while you hold the left button and red for the right one.",
+                            "按住左鍵時光圈變藍色，按住右鍵時變紅色。"))
+                    .font(.caption).foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)

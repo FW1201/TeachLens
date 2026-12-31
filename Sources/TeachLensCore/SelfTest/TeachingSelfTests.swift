@@ -1,10 +1,13 @@
+#if DEBUG
 import AppKit
 
 /// Self-tests for TeachLens's teaching features beyond keystrokes.
 @MainActor
 enum TeachingSelfTests {
     static func run() throws {
-        try testShakeDetector()
+        try testBilingualMerge()
+        try testCaptionRefinement()
+        try testPauseDetector()
         try testSpotlightPathContainsPointer()
         try testSpotlightSettingsDecode()
         try testSpotlightDimmingCoversScreen()
@@ -235,12 +238,21 @@ enum TeachingSelfTests {
         try expect(home.x + GraphicalToolsLayout.width <= screen.maxX && home.y >= screen.minY,
                    "The launcher should dock inside the bottom-right corner")
         let offRight = GraphicalToolsLayout.clampedOrigin(CGPoint(x: 5000, y: -300), in: screen)
-        let inset = GraphicalToolsLayout.edgeInset
-        try expect(offRight.x == screen.maxX - GraphicalToolsLayout.width - inset && offRight.y == screen.minY + inset,
-                   "A launcher dragged off screen should be pulled back inside, clear of the edge")
+        try expect(offRight.x == screen.maxX - GraphicalToolsLayout.width && offRight.y == screen.minY,
+                   "The launcher should reach the corner of the screen and stay inside it")
         let tooHigh = GraphicalToolsLayout.clampedOrigin(CGPoint(x: 100, y: screen.maxY), in: screen)
-        try expect(screen.maxY - tooHigh.y >= GraphicalToolsLayout.minimumRoomAbove,
-                   "The launcher should keep room above it to open the column")
+        try expect(tooHigh.y == screen.maxY - GraphicalToolsLayout.collapsedHeight, "The launcher should reach the top edge")
+        try expect(GraphicalToolsLayout.opensDown(originY: tooHigh.y, in: screen, items: 7, scale: 1)
+                   && !GraphicalToolsLayout.opensDown(originY: home.y, in: screen, items: 7, scale: 1),
+                   "The column should open below a launcher near the top, and above one near the bottom")
+        let below = GraphicalToolsLayout.panelFrame(origin: tooHigh, in: screen, items: 7, scale: 1, open: true, down: true)
+        try expect(below.maxY == screen.maxY && below.minY > screen.minY
+                   && below.height == GraphicalToolsLayout.openHeight(items: 7, scale: 1),
+                   "Opening downward should leave the launcher in place and show the whole column")
+        let second = CGRect(x: 1440, y: 0, width: 1920, height: 1080)
+        try expect(GraphicalToolsLayout.nearest(to: CGPoint(x: 700, y: 2000), in: [second, screen]) == 1
+                   && GraphicalToolsLayout.nearest(to: CGPoint(x: 1500, y: -40), in: [screen, second]) == 1,
+                   "Past an edge the launcher should stay on the nearest screen")
         // On a tall screen the open panel is exactly as tall as its content:
         // launcher + gap + column, with no empty glass.
         let items = ToolbarTool.defaultPinned.count + 1
@@ -273,7 +285,6 @@ enum TeachingSelfTests {
         let leftDocked = CGRect(x: screen.minX + 40, y: home.y, width: GraphicalToolsLayout.width, height: 56)
         let leftGrown = GraphicalToolsLayout.resizedOrigin(from: leftDocked, toScale: ToolbarSize.large.scale, in: screen)
         try expect(leftGrown.x == leftDocked.minX, "A toolbar on the left keeps its left edge when resized")
-        try expect(GraphicalToolsLayout.edgeInset >= 16, "Toolbar keeps at least 16 pt from screen edges")
         let short = CGRect(x: 0, y: 0, width: 800, height: 300)
         let low = GraphicalToolsLayout.clampedOrigin(CGPoint(x: 0, y: 200), in: short)
         let height = GraphicalToolsLayout.expandedHeight(originY: low.y, in: short)
@@ -693,28 +704,127 @@ enum TeachingSelfTests {
         if !condition { throw SelfTestError.failure("Teaching: " + message) }
     }
 
-    private static func testShakeDetector() throws {
-        var detector = ShakeDetector()
-        var fired = false
-        var t: TimeInterval = 0
-        // Back-and-forth 80 pt swings, 50 ms apart.
-        for i in 0..<12 {
-            let x = i.isMultiple(of: 2) ? 100.0 : 180.0
-            for step in 0..<4 {
-                let from = i.isMultiple(of: 2) ? 180.0 : 100.0
-                let value = from + (x - from) * Double(step + 1) / 4
-                if detector.add(x: value, at: t) { fired = true }
-                t += 0.012
-            }
+    /// Times and confidences as macOS returned them for spoken test sentences.
+    private static func testBilingualMerge() throws {
+        let known: Set<String> = ["upload", "share", "feedback", "the", "key", "point", "here", "is", "keep", "pointers",
+                                  "feed", "back", "drive", "google", "tong", "and", "answer", "should", "be", "prom", "prompt"]
+        let merge = BilingualMerge(isWord: { known.contains($0.lowercased()) },
+                                   correction: { $0 == "empafize" ? "empathize" : nil })
+        func words(_ list: [(String, Double, Double, Double)]) -> [SpokenWord] {
+            list.map { SpokenWord(text: $0.0, start: $0.1, end: $0.2, confidence: $0.3) }
         }
-        try expect(fired, "A quick back-and-forth shake should be recognised")
+        let upload = merge.text(
+            chinese: words([("檔", 2.2, 2.3, 1), ("案", 2.3, 2.5, 0.4), ("oblot", 2.5, 3.3, 0.53), ("到", 3.3, 3.4, 0.95),
+                            ("Google", 3.4, 4.0, 0.91), ("drive", 4.0, 4.4, 0.89), ("然", 4.4, 4.6, 0.96), ("後", 4.6, 4.7, 0.99)]),
+            english: words([("tang", 2.2, 2.4, 0.27), ("and", 2.4, 2.6, 0.23), ("upload,", 2.6, 3.3, 0.37),
+                            ("Google", 3.4, 3.9, 0.84), ("Drive,", 3.9, 4.4, 0.59), ("yang", 4.4, 4.6, 0.39)]))
+        try expect(upload == "檔案 upload 到 Google Drive 然後", "The English model should spell the English words, got \(upload)")
+        let sentence = merge.text(
+            chinese: words([("the", 0, 0.2, 0.79), ("keep", 0.2, 0.5, 0.7), ("pointers", 0.5, 1.2, 0.69), ("feed", 1.2, 1.6, 0.8),
+                            ("back", 1.6, 1.8, 0.8), ("學", 1.8, 2, 1), ("生", 2, 2.2, 1)]),
+            english: words([("The", 0, 0.3, 0.82), ("key", 0.3, 0.4, 0.96), ("point", 0.4, 0.6, 0.94), ("here", 0.6, 0.8, 0.89),
+                            ("is", 0.8, 1, 0.91), ("feedback.", 1, 1.6, 0.78), ("Shi", 1.6, 2, 0.18)]))
+        try expect(sentence == "The key point here is feedback 學生", "A whole English sentence should win, got \(sentence)")
+        let kept = merge.text(chinese: words([("empafize", 3.9, 4.9, 0.68), ("同", 4.9, 5.2, 1), ("理", 5.2, 5.3, 1)]),
+                              english: words([("Tong", 1.9, 5.2, 0.46), ("Li", 5.2, 5.3, 0.16)]))
+        try expect(kept == "empathize 同理", "Chinese syllables must not replace a word, got \(kept)")
+        let answer = merge.text(
+            chinese: words([("的", 0.5, 0.7, 1), ("ar", 0.7, 1.4, 0.68), ("是", 1.4, 1.6, 1), ("B", 1.6, 1.9, 0.53), ("因", 1.9, 2.1, 1)]),
+            english: words([("answer", 0.9, 1.1, 0.76), ("should", 1.2, 1.6, 0.94), ("be", 1.7, 1.9, 0.93)]))
+        try expect(answer == "的 answer 是 B 因", "是 is not \"should\" and B is not \"be\", got \(answer)")
+        let prompt = merge.text(chinese: words([("把", 0.3, 0.5, 1), ("prom", 0.5, 1, 0.69), ("貼", 1, 1.2, 1)]),
+                                english: words([("prompt,", 0.8, 1.1, 0.29)]))
+        try expect(prompt == "把 prompt 貼", "The fuller spelling should win, got \(prompt)")
+        // What the models really heard for 用 Claude 來寫, 存在 cloud 雲端 and Anthropic.
+        let claude = merge.text(chinese: words([("用", 0.8, 1, 1), ("cloud", 1, 1.6, 0.65), ("來", 1.6, 1.8, 1)]),
+                                english: words([("quad,", 1.4, 1.7, 0.34)]))
+        try expect(claude == "用 Claude 來", "Claude is not a cloud, got \(claude)")
+        let cloud = merge.text(chinese: words([("在", 0.6, 0.8, 1), ("cloud", 0.8, 1.6, 0.81), ("雲", 1.6, 1.8, 1)]),
+                               english: words([("cloud,", 1.3, 1.6, 0.26)]))
+        try expect(cloud == "在 cloud 雲", "A cloud should stay a cloud, got \(cloud)")
+        let anthropic = merge.text(chinese: words([("OpenI", 0, 0.7, 0.77), ("和", 0.8, 1, 1), ("antroket", 1.1, 2, 0.53), ("都", 2, 2.2, 1)]),
+                                   english: words([("Open", 0, 0.3, 0.89), ("AI,", 0.5, 0.8, 0.53), ("Anthropic,", 1.1, 2.9, 0.61)]))
+        try expect(anthropic == "OpenAI 和 Anthropic 都", "Names in pieces should be joined, got \(anthropic)")
+        // The same through a loudspeaker: 用 Claude 來寫, 用到 Claude Code, Google 的 Antigravity.
+        let court = merge.text(chinese: words([("用", 1.1, 1.3, 1), ("court", 1.3, 2, 0.5), ("來", 2, 2.2, 1)]),
+                               english: words([("kad,", 1.6, 1.9, 0.17), ("lai", 2, 2.2, 0.32)]))
+        try expect(court == "用 Claude 來", "Both models misheard Claude, got \(court)")
+        let realCourt = merge.text(chinese: words([("到", 1.3, 1.5, 1), ("court", 1.5, 2.2, 0.57), ("審", 2.2, 2.4, 1)]),
+                                   english: words([("court,", 1.6, 2.1, 0.4)]))
+        try expect(realCourt == "到 court 審", "A court should stay a court, got \(realCourt)")
+        let code = merge.text(chinese: words([("到", 3.8, 4, 1), ("Cocode。", 4, 5.1, 0.54)]),
+                              english: words([("kad", 4.4, 4.6, 0.06), ("code.", 4.6, 5, 0.71)]))
+        try expect(code == "到 Claude Code。", "Claude Code in pieces, got \(code)")
+        let google = merge.text(
+            chinese: words([("Google", 0, 0.7, 0.95), ("antiegrabity", 0.8, 2, 0.7), ("是", 2, 2.2, 1), ("新", 2.2, 2.4, 1)]),
+            english: words([("Google,", 0.1, 0.7, 0.56), ("the", 0.9, 1, 0.93), ("anti-", 1, 1.3, 0.62), ("gravity,", 1.4, 2, 0.62),
+                            ("she", 2.1, 2.2, 0.41)]))
+        try expect(google == "Google 的 Antigravity 是新", "的 is not \"the\", got \(google)")
+        try expect(SpokenNames.joined(in: "用 cloud code 和 anti gravity，cloud 雲端") == "用 Claude Code 和 Antigravity，cloud 雲端",
+                   "A finished sentence should show whole names")
+        for (heard, name) in [("gemini", "Gemini"), ("codex", "Codex"), ("Grock", "Grok"), ("llm", "LLM")] {
+            try expect(SpokenNames.name(heard) == name, "\(heard) should read \(name)")
+        }
+        try expect(SpokenNames.near("Antergravity") == "Antigravity" && SpokenNames.near("table") == nil, "Only near misses are names")
+        try expect(SpokenNames.all.count <= 100, "macOS takes at most 100 hints")
+        try expect(BilingualMerge.taiwanese("在裏麵復習賬號") == "在裡面複習帳號", "Characters should be the ones Taiwan uses")
+        try expect(merge.text(chinese: words([("今", 0, 0.2, 1), ("天，", 0.2, 0.4, 1), ("好", 0.4, 0.6, 1)]), english: []) == "今天，好",
+                   "Chinese stays as it is")
+        try expect(BilingualMerge.taiwanese("即時的迴饋，會迴傳；迴圈和巡迴不變") == "即時的回饋，會回傳；迴圈和巡迴不變", "迴 should read 回 in Taiwan")
+        try expect(EnglishSpelling.best(of: ["away", "array", "tray", "a ray"], for: "aray") == "array", "aray is array")
+        try expect(EnglishSpelling.best(of: ["design-thinking", "design thinking"], for: "designthinking") == "design thinking",
+                   "A missing space is put back")
+        var builder = SpokenWordBuilder()
+        builder.add("用 Goo", start: 0, end: 1, confidence: 1)
+        builder.add("gle ", start: 1, end: 1.5, confidence: 0.5)
+        builder.add("Meet上，", start: 1.5, end: 2, confidence: 1)
+        try expect(builder.words.map(\.text) == ["用", "Google", "Meet", "上，"], "Pieces should become words, got \(builder.words.map(\.text))")
+    }
 
-        var calm = ShakeDetector()
-        var calmFired = false
-        for i in 0..<200 {
-            if calm.add(x: Double(i) * 2, at: Double(i) * 0.016) { calmFired = true }
+    private static func testPauseDetector() throws {
+        for noise in [0.0005, 0.004] {
+            var pause = PauseDetector()
+            for _ in 0..<30 { pause.add(level: noise, duration: 0.1) }
+            for _ in 0..<40 { pause.add(level: noise + 0.05, duration: 0.1) }
+            try expect(pause.quietFor < 0.1, "Speech is not a pause")
+            for _ in 0..<8 { pause.add(level: noise, duration: 0.1) }
+            try expect(pause.quietFor > 0.7, "Room noise of \(noise) should count as a pause")
         }
-        try expect(!calmFired, "Steady movement in one direction is not a shake")
+        var voice = VoiceWatch()
+        for _ in 0..<300 { voice.add(level: 0.001, duration: 0.1) }
+        try expect(!voice.isUnheard, "Silence needs no words")
+        for _ in 0..<61 { voice.add(level: 0.05, duration: 0.1) }
+        try expect(voice.isUnheard, "Speech without words should be noticed")
+        voice.startedOver()
+        for _ in 0..<61 { voice.add(level: 0.05, duration: 0.1) }
+        try expect(!voice.isUnheard, "The second try should wait longer")
+        voice.heardWords()
+        try expect(!voice.isUnheard && voice.patience == 6, "Words end the wait")
+        let levels = [0.1, 0.1, 0.001, 0.001, 0.1, 0.1]
+        try expect(SentenceAudio.quietest(levels, within: 5) == 3, "The cut belongs in the quiet part")
+        try expect(SentenceAudio.quietest([0.1], within: 5) == 1, "A very short sound stays whole")
+    }
+
+    /// The second pass replaces only the sentence it belongs to.
+    private static func testCaptionRefinement() throws {
+        let suite = "TeachLensSelfTest.refine.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suite) else { throw SelfTestError.failure("Teaching: no defaults") }
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let captions = CaptionController(store: CaptionSettingsStore(defaults: defaults))
+        captions.add(CaptionSegment(start: 0, end: 1, text: "檔案 oblot 到"))
+        let session = captions.sessionCount
+        captions.refine(0, session: session, from: "檔案 oblot 到", to: "檔案 upload 到")
+        try expect(captions.transcript[0].text == "檔案 upload 到", "The better text should replace the first one")
+        captions.refine(0, session: session, from: "something else", to: "別的句子在這裡")
+        captions.refine(0, session: session, from: "檔案 upload 到", to: "檔")
+        captions.refine(5, session: session, from: "", to: "x")
+        try expect(captions.transcript[0].text == "檔案 upload 到", "A late or cut-off result must not change the transcript")
+        captions.eraseTranscript()
+        captions.add(CaptionSegment(start: 0, end: 1, text: "檔案 upload 到"))
+        captions.refine(0, session: session, from: "檔案 upload 到", to: "舊的那一份逐字稿")
+        try expect(captions.transcript[0].text == "檔案 upload 到", "A result for a cleared transcript is dropped")
+        try expect(!CaptionSettings.canMix || CaptionSettings.languages[0].id == CaptionSettings.mixed, "The mixed mode is on offer")
+        try expect(CaptionController.shortLanguage(CaptionSettings.mixed) == "中EN", "The chip names both languages")
     }
 
     private static func testSpotlightPathContainsPointer() throws {
@@ -753,3 +863,4 @@ enum TeachingSelfTests {
         try expect(decoded.dimming == SpotlightSettings().dimming, "Missing keys should use defaults")
     }
 }
+#endif

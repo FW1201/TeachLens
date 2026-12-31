@@ -304,7 +304,9 @@ final class DemoMirrorController {
         let cursor = Self.quartzGlobalPoint(fromAppKitGlobal: NSEvent.mouseLocation)
         let ownProcessID = ProcessInfo.processInfo.processIdentifier
         return content.windows.first { window in
-            window.owningApplication?.processID != ownProcessID &&
+            // macOS lists the pointer, the Dock and the menu bar as windows too.
+            window.windowLayer >= 0 && window.windowLayer < Int(CGWindowLevelForKey(.dockWindow)) &&
+                window.owningApplication?.processID != ownProcessID &&
                 window.frame.width > 20 && window.frame.height > 20 &&
                 window.frame.contains(cursor)
         }
@@ -524,8 +526,12 @@ final class DemoMirrorController {
         guard attempt == self.attempt else { return }
 
         let localRect = Self.displayLocalRect(fromQuartzGlobal: window.frame, display: source)
-        // Moved to another screen: keep the last picture instead of an empty one.
-        guard localRect.width >= 1, localRect.height >= 1 else { return }
+        // Moved to another screen: go black. The capture still covers the old
+        // place, so students would see whatever was behind the window.
+        let isAway = localRect.width < 1 || localRect.height < 1
+        mirrorImageView?.isHidden = isAway && settingsStore.load().demoMirrorTrackWindowRegion
+        borderWindow?.contentView?.isHidden = isAway
+        guard !isAway else { return }
         if let borderView = borderWindow?.contentView?.subviews.first {
             borderView.frame = localRect
         }

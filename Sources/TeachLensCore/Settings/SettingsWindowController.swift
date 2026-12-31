@@ -26,7 +26,6 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTableViewDat
     private let onHotKeyChange: () -> Void
     private let onRequestMicrophone: () -> Void
     private let onRequestSpeechRecognition: () -> Void
-    private let onRequestCamera: () -> Void
     private let onOpenTrimEditor: () -> Void
     private let userSelectedResourceAccess: UserSelectedResourceAccess
     private let keystrokeController: KeystrokeController?
@@ -45,7 +44,6 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTableViewDat
         onHotKeyChange: onHotKeyChange,
         requestMicrophone: onRequestMicrophone,
         requestSpeechRecognition: onRequestSpeechRecognition,
-        requestCamera: onRequestCamera,
         openTrimEditor: onOpenTrimEditor
     )
     /// The pane content switcher. Its own tab strip is hidden; selection is
@@ -64,7 +62,6 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTableViewDat
         onHotKeyChange: @escaping () -> Void,
         onRequestMicrophone: @escaping () -> Void,
         onRequestSpeechRecognition: @escaping () -> Void,
-        onRequestCamera: @escaping () -> Void,
         onOpenTrimEditor: @escaping () -> Void,
         userSelectedResourceAccess: UserSelectedResourceAccess,
         keystrokeController: KeystrokeController? = nil,
@@ -78,7 +75,6 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSTableViewDat
         self.onHotKeyChange = onHotKeyChange
         self.onRequestMicrophone = onRequestMicrophone
         self.onRequestSpeechRecognition = onRequestSpeechRecognition
-        self.onRequestCamera = onRequestCamera
         self.onOpenTrimEditor = onOpenTrimEditor
         self.userSelectedResourceAccess = userSelectedResourceAccess
         super.init()

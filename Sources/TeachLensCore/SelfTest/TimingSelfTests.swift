@@ -1,3 +1,4 @@
+#if DEBUG
 import Foundation
 
 /// Countdown, retry and caption line logic. Needs nothing but Foundation.
@@ -79,3 +80,4 @@ enum TimingSelfTests {
         }
     }
 }
+#endif

@@ -209,9 +209,9 @@ struct AppSettings: Equatable {
         microphoneDeviceID: "",
         webcamEnabled: false,
         webcamDeviceID: "",
-        webcamPosition: 3,
-        webcamSize: 1,
-        webcamShape: 0,
+        webcamPosition: 2,
+        webcamSize: 0,
+        webcamShape: 3,
         copySnipToClipboardOnSave: true,
         snipDictationEnabled: false,
         saveSnipToDirectory: false,
@@ -293,6 +293,8 @@ final class UserDefaultsSettingsStore: SettingsStore {
         static let webcamPosition = "webcamPosition"
         static let webcamSize = "webcamSize"
         static let webcamShape = "webcamShape"
+        /// Saved since the webcam became a circle at the bottom left.
+        static let webcamCircle = "webcamCircle"
         static let copySnipToClipboardOnSave = "copySnipToClipboardOnSave"
         static let snipDictationEnabled = "snipDictationEnabled"
         static let saveSnipToDirectory = "saveSnipToDirectory"
@@ -334,6 +336,17 @@ final class UserDefaultsSettingsStore: SettingsStore {
 
     func markFirstLaunchCompleted() {
         defaults.set(true, forKey: Key.hasCompletedFirstLaunch)
+    }
+
+    /// `webcamEnabled` alone, without reading every other setting.
+    var includesPicture: Bool { defaults.bool(forKey: Key.webcamEnabled) }
+
+    /// The webcam was never used and still has the first look (a box at the
+    /// bottom right): the circle takes its place.
+    private var keepsOldWebcamLook: Bool {
+        !defaults.bool(forKey: Key.webcamCircle) && !defaults.bool(forKey: Key.webcamEnabled)
+            && defaults.integer(forKey: Key.webcamPosition) == 3 && defaults.integer(forKey: Key.webcamSize) == 1
+            && defaults.integer(forKey: Key.webcamShape) == 0
     }
 
     func load() -> AppSettings {
@@ -574,15 +587,9 @@ final class UserDefaultsSettingsStore: SettingsStore {
             settings.webcamDeviceID = webcamID
         }
 
-        if defaults.object(forKey: Key.webcamPosition) != nil {
+        if defaults.object(forKey: Key.webcamPosition) != nil, !keepsOldWebcamLook {
             settings.webcamPosition = defaults.integer(forKey: Key.webcamPosition)
-        }
-
-        if defaults.object(forKey: Key.webcamSize) != nil {
             settings.webcamSize = defaults.integer(forKey: Key.webcamSize)
-        }
-
-        if defaults.object(forKey: Key.webcamShape) != nil {
             settings.webcamShape = defaults.integer(forKey: Key.webcamShape)
         }
 
@@ -673,6 +680,7 @@ final class UserDefaultsSettingsStore: SettingsStore {
         defaults.set(settings.webcamPosition, forKey: Key.webcamPosition)
         defaults.set(settings.webcamSize, forKey: Key.webcamSize)
         defaults.set(settings.webcamShape, forKey: Key.webcamShape)
+        defaults.set(true, forKey: Key.webcamCircle)
         defaults.set(settings.copySnipToClipboardOnSave, forKey: Key.copySnipToClipboardOnSave)
         defaults.set(settings.snipDictationEnabled, forKey: Key.snipDictationEnabled)
         defaults.set(settings.saveSnipToDirectory, forKey: Key.saveSnipToDirectory)

@@ -1,3 +1,4 @@
+#if DEBUG
 import Foundation
 
 /// Scroll steps and stroke smoothing. Foundation only, like
@@ -95,3 +96,4 @@ enum InputMathSelfTests {
         }
     }
 }
+#endif

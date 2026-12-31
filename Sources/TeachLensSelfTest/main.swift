@@ -139,6 +139,7 @@ if args.count >= 2, args[1] == "--bench-stitch" {
     Foundation.exit(EXIT_SUCCESS)
 }
 
+#if DEBUG
 Task { @MainActor in
     do {
         try SelfTestRunner.run()
@@ -152,3 +153,8 @@ Task { @MainActor in
 }
 
 RunLoop.main.run()
+#else
+// The self-tests are left out of release builds: they would ship inside the app.
+print("TeachLensSelfTest: run a debug build (swift run TeachLensSelfTest)")
+Foundation.exit(EXIT_FAILURE)
+#endif

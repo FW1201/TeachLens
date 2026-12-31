@@ -51,9 +51,13 @@ final class ZoomCanvasView: NSView {
     private var activeStrokeTool: AnnotationTool?
     private var cursorHidden = false
     private var postTypingCursorAnchorOffset: CGPoint?
-    /// While interactive live zoom is on, the overlay is click-through and a
-    /// global monitor tracks the real cursor so the magnified view follows it.
-    private var liveMouseMonitor: Any?
+    /// While interactive live zoom is on, the overlay is click-through and the
+    /// magnified view follows the real cursor, once per screen refresh. Mouse
+    /// events are no use here: a monitor hears nothing while TeachLens itself
+    /// is the active app, and the view would stand still.
+    private var livePointerLink: CADisplayLink?
+    /// Live zoom started (true) or stopped (false) following the pointer.
+    static let liveZoomFollowing = Notification.Name("TeachLens.liveZoomFollowing")
     private var drawingRightClickMonitor: Any?
     private var drawingGlobalRightClickMonitor: Any?
     private var liveZoomClickThrough = false
@@ -929,24 +933,22 @@ final class ZoomCanvasView: NSView {
     }
 
     private func startLiveMouseTracking() {
-        guard liveMouseMonitor == nil else { return }
-        liveMouseMonitor = NSEvent.addGlobalMonitorForEvents(
-            matching: [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged]
-        ) { [weak self] _ in
-            MainActor.assumeIsolated {
-                self?.handleGlobalMouseMove()
-            }
-        }
+        guard livePointerLink == nil else { return }
+        let link = displayLink(target: self, selector: #selector(followLivePointer(_:)))
+        link.add(to: .main, forMode: .common)
+        livePointerLink = link
+        NotificationCenter.default.post(name: Self.liveZoomFollowing, object: true)
     }
 
     private func stopLiveMouseTracking() {
-        if let liveMouseMonitor {
-            NSEvent.removeMonitor(liveMouseMonitor)
-        }
-        liveMouseMonitor = nil
+        guard let livePointerLink else { return }
+        livePointerLink.invalidate()
+        self.livePointerLink = nil
+        NotificationCenter.default.post(name: Self.liveZoomFollowing, object: false)
     }
 
-    private func handleGlobalMouseMove() {
+    @objc private func followLivePointer(_ link: CADisplayLink) {
+        guard NSEvent.mouseLocation != latestCursorLocation else { return }
         // Follow the real cursor so the magnified region recenters on it. The
         // source-rect math anchors the point under the cursor to itself, so the
         // content beneath the cursor stays aligned for accurate clicks.

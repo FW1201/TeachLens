@@ -75,7 +75,6 @@ final class ToolSettingsModel: NSObject, ObservableObject {
     private let onHotKeyChange: () -> Void
     let requestMicrophone: () -> Void
     let requestSpeechRecognition: () -> Void
-    let requestCamera: () -> Void
     let openTrimEditor: () -> Void
     weak var window: NSWindow?
     private var monitor: Any?
@@ -95,7 +94,7 @@ final class ToolSettingsModel: NSObject, ObservableObject {
 
     init(store: SettingsStore, access: UserSelectedResourceAccess,
          onHotKeyChange: @escaping () -> Void, requestMicrophone: @escaping () -> Void,
-         requestSpeechRecognition: @escaping () -> Void, requestCamera: @escaping () -> Void,
+         requestSpeechRecognition: @escaping () -> Void,
          openTrimEditor: @escaping () -> Void) {
         self.store = store
         self.access = access
@@ -103,7 +102,6 @@ final class ToolSettingsModel: NSObject, ObservableObject {
         self.onHotKeyChange = onHotKeyChange
         self.requestMicrophone = requestMicrophone
         self.requestSpeechRecognition = requestSpeechRecognition
-        self.requestCamera = requestCamera
         self.openTrimEditor = openTrimEditor
         super.init()
         updateNoiseCancellationSupport()
@@ -745,6 +743,11 @@ private struct MicrophonePicker: View {
 struct RecordToolPane: View {
     @ObservedObject var model: ToolSettingsModel
 
+    /// The picture on screen follows at once.
+    private func restyled<T>(_ value: T) {
+        NotificationCenter.default.post(name: WebcamOverlayController.didRestyle, object: nil)
+    }
+
     private static var webcamPositions: [(String, Int)] {
         [
             (L10n.t("Top-left", "左上"), 0), (L10n.t("Top-right", "右上"), 1), (L10n.t("Center", "中央"), 4),
@@ -791,20 +794,26 @@ struct RecordToolPane: View {
                 }
                 .disabled(!model.noiseCancellationSupported)
             }
-            Section(L10n.t("Webcam overlay", "相機子母畫面")) {
-                Toggle(L10n.t("Show the webcam in recordings", "錄影時顯示相機畫面"),
-                       isOn: model.binding(\.webcamEnabled) { on in if on { model.requestCamera() } })
-                Picker(L10n.t("Camera", "相機"), selection: model.binding(\.webcamDeviceID)) {
+            Section {
+                Toggle(L10n.t("Show my picture", "顯示我的頭像"),
+                       isOn: model.binding(\.webcamEnabled) { _ in
+                           NotificationCenter.default.post(name: WebcamOverlayController.didSwitch, object: nil)
+                           TeachingState.changed()
+                       })
+                Picker(L10n.t("Camera", "相機"), selection: model.binding(\.webcamDeviceID, after: restyled)) {
                     ForEach(model.cameras, id: \.id) { camera in
                         Text(camera.id.isEmpty ? L10n.t("Default", "預設") : camera.name).tag(camera.id)
                     }
                 }
                 .disabled(!webcamOn)
-                Picker(L10n.t("Position", "位置"), selection: model.binding(\.webcamPosition)) {
+                Picker(L10n.t("Position", "位置"), selection: model.binding(\.webcamPosition, after: restyled)) {
                     ForEach(Self.webcamPositions, id: \.1) { Text($0.0).tag($0.1) }
+                    if model.settings.webcamPosition == WebcamOverlayController.Position.dragged.rawValue {
+                        Text(L10n.t("Where you dragged it", "你拖到的位置")).tag(WebcamOverlayController.Position.dragged.rawValue)
+                    }
                 }
                 .disabled(!webcamOn)
-                Picker(L10n.t("Size", "大小"), selection: model.binding(\.webcamSize)) {
+                Picker(L10n.t("Size", "大小"), selection: model.binding(\.webcamSize, after: restyled)) {
                     Text(L10n.t("Small", "小")).tag(0)
                     Text(L10n.t("Medium", "中")).tag(1)
                     Text(L10n.t("Large", "大")).tag(2)
@@ -812,14 +821,22 @@ struct RecordToolPane: View {
                     Text(L10n.t("Full screen", "全螢幕")).tag(4)
                 }
                 .disabled(!webcamOn)
-                Picker(L10n.t("Shape", "形狀"), selection: model.binding(\.webcamShape)) {
+                Picker(L10n.t("Shape", "形狀"), selection: model.binding(\.webcamShape, after: restyled)) {
                     Text(L10n.t("Rectangle", "矩形")).tag(0)
                     Text(L10n.t("Rounded rectangle", "圓角矩形")).tag(1)
                     Text(L10n.t("Rounded square", "圓角正方形")).tag(2)
                     Text(L10n.t("Circle", "圓形")).tag(3)
                 }
                 .disabled(!webcamOn || model.settings.webcamSize == 4)
+            } header: {
+                Text(L10n.t("Your picture", "頭像（相機畫面）"))
+            } footer: {
+                Text(L10n.t("It stays on screen while switched on. Drag it anywhere; it is part of recordings.",
+                            "打開後會一直顯示，可直接拖到任何位置，錄影時會一起錄進去。"))
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: WebcamOverlayController.didMove).receive(on: RunLoop.main)) { _ in
+            model.reload()
         }
     }
 }

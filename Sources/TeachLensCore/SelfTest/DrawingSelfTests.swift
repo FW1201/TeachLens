@@ -1,3 +1,4 @@
+#if DEBUG
 import AppKit
 import Combine
 
@@ -212,3 +213,4 @@ enum DrawingSelfTests {
                    "Touching a stroke should remove it")
     }
 }
+#endif

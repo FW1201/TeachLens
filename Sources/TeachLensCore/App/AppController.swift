@@ -17,7 +17,6 @@ final class AppController: NSObject {
         onHotKeyChange: { [weak self] in self?.hotkeyService.reloadHotkey() },
         onRequestMicrophone: { [weak self] in self?.permissionService.requestMicrophoneAccess(completion: nil) },
         onRequestSpeechRecognition: { [weak self] in self?.requestSnipDictationPermissions() },
-        onRequestCamera: { [weak self] in self?.permissionService.requestCameraAccess(completion: nil) },
         onOpenTrimEditor: { [weak self] in self?.modeCoordinator.openTrimEditor() },
         userSelectedResourceAccess: userSelectedResourceAccess,
         keystrokeController: keystrokeController,

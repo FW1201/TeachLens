@@ -2,9 +2,23 @@
 
 Read [`AGENTS.md`](AGENTS.md) first: build commands, code map and conventions.
 
-## Status (2026-12-30)
+## Status (2026-12-31)
 
-- `VERSION` is **`1.3.0-beta.11`**: beta.10 plus a review of every feature (contrast on glass,
+- `VERSION` is **`1.3.0`**: after beta.16 the owner declared it final (2026-12-31). The teacher's picture stays
+  on screen while switched on and can be dragged; the toolbar reaches every edge. Publish the notarized DMG by hand
+  first, then merge. Not tried: another Mac, a real meeting's student view, captions with long real speech.
+- 2026-12-31, part of 1.3.0: shake-to-find and the growing click rings are
+  gone at the owner's request (the highlight ring and its size stay); click rings share the ring's
+  window; live zoom follows by display link and stays under the ring; caption on/off notices
+  and top/bottom edge, mixed Chinese and English captions (`BilingualCaptions.swift`, macOS 26+),
+  window mirroring no longer picks the pointer. Checked by program only; the owner's cases are in
+  section 23 of the checklist.
+  The teacher's picture in recordings is a circle at the bottom left; the cursor ring turns blue (left) or
+  red (right) while a button is down; self-tests are compiled in debug builds only. Not tried with a camera.
+  A GUI test of a beta.12 test build passed 24 of 26 cases (2 undecided); after it came more misheard AI
+  names and a restart when speech brings no words, tested with sound files only.
+
+- beta.11 is beta.10 plus a review of every feature (contrast on glass,
   whiteboard ink, mirroring, Auto Typing, guide; see the end of the test report). Not hand-tested.
 - beta.10 is beta.9 plus the owner-approved plan
   `docs/plans/2026-12-29-next-phase-plan.md` (18 fixes, 16 tweaks, additions 01–05, 07, 09:

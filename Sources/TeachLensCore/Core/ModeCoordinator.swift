@@ -1,3 +1,4 @@
+import AVFoundation
 import AppKit
 
 @MainActor
@@ -23,7 +24,9 @@ final class ModeCoordinator {
     var onToolsCaptureActivityChanged: ((Bool) -> Void)?
 
     private func notifyToolsVisibility() {
-        onToolsCaptureActivityChanged?(isSnipping || (mode != .idle && mode != .recording))
+        let busy = isSnipping || (mode != .idle && mode != .recording)
+        onToolsCaptureActivityChanged?(busy)
+        recordingController.mouseIsBusy = busy
     }
     private var isExiting = false
     /// The screen is being captured for an overlay that isn't up yet. A second
@@ -113,7 +116,31 @@ final class ModeCoordinator {
         self.annotationController = annotationController
         self.viewportController = viewportController
         self.userSelectedResourceAccess = userSelectedResourceAccess
+        watchPicture()
     }
+
+    // MARK: The teacher's picture
+
+    private func watchPicture() {
+        func on(_ name: Notification.Name, _ action: @escaping @MainActor (RecordingController) -> Void) {
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { if let self { action(self.recordingController) } }
+            }
+        }
+        on(WebcamOverlayController.didSwitch) { $0.updatePicture(explain: true) }
+        on(WebcamOverlayController.didRestyle) { $0.updatePicture() }
+        on(WebcamOverlayController.didMove) { $0.pictureMoved() }
+        on(NSApplication.didChangeScreenParametersNotification) { $0.updatePictureIfShowing() }
+        on(AVCaptureDevice.wasConnectedNotification) { $0.cameraConnected() }
+        NotificationCenter.default.addObserver(forName: AVCaptureDevice.wasDisconnectedNotification, object: nil, queue: .main) { [weak self] note in
+            guard let device = note.object as? AVCaptureDevice else { return }
+            nonisolated(unsafe) let gone = device
+            MainActor.assumeIsolated { self?.recordingController.cameraDisconnected(gone) }
+        }
+    }
+
+    func restorePicture() { recordingController.restorePicture() }
+    func setPictureHidden(_ hidden: Bool) { recordingController.pictureHidden = hidden }
 
     func handle(_ command: AppCommand) {
         if isSnipping {

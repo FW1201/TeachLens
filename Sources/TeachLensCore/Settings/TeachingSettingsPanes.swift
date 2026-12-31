@@ -26,6 +26,11 @@ struct CaptionSettingsPane: View {
                      : L10n.t("This language needs Apple’s servers: while captions are on, your voice is sent to Apple.",
                               "這個語言要用 Apple 的伺服器辨識，字幕開啟時，你的聲音會送到 Apple。"))
                     .font(.caption).foregroundStyle(.secondary)
+                if draft.localeIdentifier == CaptionSettings.mixed {
+                    Text(L10n.t("Words appear as you speak; after each pause the sentence is checked again and corrected.",
+                                "說話時先顯示文字；每次停頓後會重新核對整句，並修正其中的英文。"))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 LabeledContent(L10n.t("Text size", "字級")) {
                     HStack {
                         Slider(value: $draft.fontSize, in: 16...72, step: 2).frame(width: 180)
@@ -33,8 +38,8 @@ struct CaptionSettingsPane: View {
                     }
                 }
                 Picker(L10n.t("Position", "位置"), selection: $draft.atTop) {
-                    Text(L10n.t("Bottom", "下方")).tag(false)
-                    Text(L10n.t("Top", "上方")).tag(true)
+                    Text(L10n.t("Top of the screen", "螢幕上緣")).tag(true)
+                    Text(L10n.t("Bottom of the screen", "螢幕下緣")).tag(false)
                 }
                 .pickerStyle(.segmented)
                 LabeledContent(L10n.t("Shortcut", "快捷鍵")) {

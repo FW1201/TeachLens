@@ -6,6 +6,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem?
     private var appController: AppController?
     private var courseModeController: CourseModeController?
+    private var liveZoomObserver: NSObjectProtocol?
     private var whiteboardController: WhiteboardController?
     private var languageObserver: NSObjectProtocol?
     private var classSession: ClassSession?
@@ -29,6 +30,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     private var onboarding: OnboardingController?
     /// "Hide overlays" is on.
     private var overlaysHidden = false
+    private var setPictureHidden: ((Bool) -> Void)?
     private let shortcutCard = ShortcutCard()
     /// The entries of the Tools submenu with the name of their shortcut.
     private var toolShortcuts: [(item: NSMenuItem, name: String)] = []
@@ -119,6 +121,13 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         modeCoordinator.onToggleSpotlight = { [weak spotlightController] in
             spotlightController?.toggleSpotlight()
+        }
+        keystrokeController.highlightShowsClicks = { [weak spotlightController] in spotlightController?.showsRing ?? false }
+        liveZoomObserver = NotificationCenter.default.addObserver(
+            forName: ZoomCanvasView.liveZoomFollowing, object: nil, queue: nil
+        ) { [weak spotlightController] note in
+            let following = note.object as? Bool ?? false
+            MainActor.assumeIsolated { spotlightController?.aboveLiveZoom = following }
         }
         let whiteboardController = WhiteboardController()
         self.whiteboardController = whiteboardController
@@ -250,6 +259,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         recordingHasVoice = { [weak modeCoordinator] in modeCoordinator?.recordingHasVoice ?? true }
         modeCoordinator.onRecordingVoiceChanged = { [weak self] in self?.updateRecordingIndicator() }
         modeCoordinator.onOpenSettingsPane = { [weak self] in self?.appController?.openSettingsPane($0) }
+        setPictureHidden = { [weak modeCoordinator] in modeCoordinator?.setPictureHidden($0) }
+        // Once the launch has settled: opening a camera is slow.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak modeCoordinator] in
+            MainActor.assumeIsolated { modeCoordinator?.restorePicture() }
+        }
         hotkeyService.start()
         keystrokeController.start()
         spotlightController.start()
@@ -549,6 +563,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         keystrokes.setHidden(overlaysHidden)
         spotlight.setSuspended(overlaysHidden)
         captions.setHidden(overlaysHidden)
+        setPictureHidden?(overlaysHidden)
         if !overlaysHidden {
             GlassToast.shared.show(symbol: "eye", title: L10n.t("Overlays back", "已恢復畫面提示"))
         } else {

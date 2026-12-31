@@ -3,20 +3,21 @@ import QuartzCore
 
 /// The rings that show students where the pointer clicks. A ring appears the
 /// moment a button goes down, stays under the pointer while it is held or
-/// dragged, and spreads out when it is released.
+/// dragged, and fades where it is released. It never changes size. While the
+/// highlight ring is on, that one shows clicks instead, by its colour.
 ///
 /// Drawn with Core Animation in its own view: a click never waits for the
 /// keystroke pills to be laid out, and never inherits their animation.
 @MainActor
 final class ClickEffectView: NSView {
-    /// Blue for the left button, orange for the others. Each ring also has a
+    /// Blue for the left button, red for the others. Each ring also has a
     /// white edge, so one of the two always stands out from the background.
     static let primaryColor = CGColor(srgbRed: 0.0, green: 0.44, blue: 1.0, alpha: 1)
-    static let secondaryColor = CGColor(srgbRed: 0.93, green: 0.42, blue: 0.0, alpha: 1)
+    static let secondaryColor = CGColor(srgbRed: 0.90, green: 0.11, blue: 0.14, alpha: 1)
     static let radius: CGFloat = 22
-    /// A quick click still shows its ring this long before it spreads.
+    /// A quick click still shows its ring this long before it fades.
     static let minimumPress: CFTimeInterval = 0.12
-    static let releaseDuration: CFTimeInterval = 0.42
+    static let releaseDuration: CFTimeInterval = 0.25
 
     private struct Press {
         let ring: CALayer
@@ -50,14 +51,6 @@ final class ClickEffectView: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         layer?.addSublayer(ring)
-        if !TeachLensChrome.reduceMotion {
-            let shrink = CABasicAnimation(keyPath: "transform.scale")
-            shrink.fromValue = 1.35
-            shrink.toValue = 1
-            shrink.duration = 0.12
-            shrink.timingFunction = CAMediaTimingFunction(name: .easeOut)
-            ring.add(shrink, forKey: "press")
-        }
         CATransaction.commit()
         presses[button] = Press(ring: ring, startedAt: CACurrentMediaTime(), followsPointer: followsPointer)
     }
@@ -78,28 +71,28 @@ final class ClickEffectView: NSView {
         let ring = press.ring
         let now = CACurrentMediaTime()
 
-        let fade = CAKeyframeAnimation(keyPath: "opacity")
-        fade.values = [1, 0.85, 0]
-        fade.keyTimes = [0, 0.4, 1]
-        let group = CAAnimationGroup()
-        group.animations = [fade]
-        if !TeachLensChrome.reduceMotion {
-            let spread = CABasicAnimation(keyPath: "transform.scale")
-            spread.fromValue = 1
-            spread.toValue = 1.6
-            group.animations = [fade, spread]
-        }
-        group.duration = Self.releaseDuration
-        group.beginTime = now + max(0, press.startedAt + Self.minimumPress - now)
-        group.fillMode = .backwards
-        group.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 1
+        fade.toValue = 0
+        fade.duration = Self.releaseDuration
+        fade.beginTime = now + max(0, press.startedAt + Self.minimumPress - now)
+        fade.fillMode = .backwards
+        fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        CATransaction.setCompletionBlock { ring.removeFromSuperlayer() }
         ring.opacity = 0
-        ring.add(group, forKey: "release")
+        ring.add(fade, forKey: "release")
         CATransaction.commit()
+        // Not a completion block: that one comes early by the wait above, and
+        // the ring would stay behind for its last moments.
+        let end = fade.beginTime + fade.duration - now
+        DispatchQueue.main.asyncAfter(deadline: .now() + end) {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            ring.removeFromSuperlayer()
+            CATransaction.commit()
+        }
     }
 
     /// Lets go of rings whose button came up unseen.

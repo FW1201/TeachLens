@@ -101,9 +101,6 @@ struct CheckAndTestPane: View {
                         controllers.spotlight.setSpotlight(wasOn)
                     }
                 }
-                testRow("pulse", L10n.t("Find my cursor", "找游標光圈"), nil) {
-                    controllers.spotlight.pulseNow()
-                }
                 testRow("caption", L10n.t("Sample caption", "字幕示範"),
                         L10n.t("No microphone needed", "不需要麥克風")) {
                     if !controllers.captions.showSample() {

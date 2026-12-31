@@ -7,13 +7,8 @@ enum GraphicalToolsLayout {
     /// Icon (30) plus a 10 pt glass rim on each side: snug around the icons.
     static let width: CGFloat = 50
     static let collapsedHeight: CGFloat = 56
-    static let maxExpandedHeight: CGFloat = 600
-    /// Room kept above the launcher so the column always has space to open.
-    static let minimumRoomAbove: CGFloat = 190
     /// Default dock distance from the screen corner.
     static let margin: CGFloat = 24
-    /// Closest the launcher may be dragged to any screen edge.
-    static let edgeInset: CGFloat = 16
     /// Panel padding (3 on each side), the gap between column and launcher,
     /// and the column's own vertical padding and row spacing.
     static let panelPadding: CGFloat = 6
@@ -39,13 +34,30 @@ enum GraphicalToolsLayout {
         CGPoint(x: bounds.maxX - width(scale: scale) - margin, y: bounds.minY + margin)
     }
 
-    /// Keeps the launcher fully on screen and leaves room above it to expand.
+    /// Keeps the launcher fully on screen; it may go to every edge and corner.
     static func clampedOrigin(_ origin: CGPoint, in bounds: CGRect, scale: CGFloat = 1) -> CGPoint {
-        let minX = bounds.minX + edgeInset
-        let minY = bounds.minY + edgeInset
-        let x = min(max(origin.x, minX), max(minX, bounds.maxX - width(scale: scale) - edgeInset))
-        let y = min(max(origin.y, minY), max(minY, bounds.maxY - minimumRoomAbove))
-        return CGPoint(x: x, y: y)
+        CGPoint(x: max(bounds.minX, min(origin.x, bounds.maxX - width(scale: scale))),
+                y: max(bounds.minY, min(origin.y, bounds.maxY - collapsedHeight(scale: scale))))
+    }
+
+    /// Near the top the column opens below the launcher, where there is more room.
+    static func opensDown(originY: CGFloat, in bounds: CGRect, items: Int, scale: CGFloat) -> Bool {
+        let above = bounds.maxY - originY
+        let below = originY + collapsedHeight(scale: scale) - bounds.minY
+        return above < openHeight(items: items, scale: scale) && below > above
+    }
+
+    static func openHeight(items: Int, scale: CGFloat) -> CGFloat {
+        collapsedHeight(scale: scale) + columnGap + columnHeight(items: items, scale: scale)
+    }
+
+    /// The screen a dragged launcher belongs to: the one nearest its middle.
+    static func nearest(to point: CGPoint, in frames: [CGRect]) -> Int? {
+        frames.indices.min { distance(point, frames[$0]) < distance(point, frames[$1]) }
+    }
+
+    private static func distance(_ point: CGPoint, _ frame: CGRect) -> CGFloat {
+        hypot(max(frame.minX - point.x, 0, point.x - frame.maxX), max(frame.minY - point.y, 0, point.y - frame.maxY))
     }
 
     /// Where the launcher goes when its size changes: a toolbar docked on the
@@ -62,8 +74,18 @@ enum GraphicalToolsLayout {
     /// capped and the column scrolls.
     static func expandedHeight(originY: CGFloat, in bounds: CGRect,
                                items: Int = ToolbarTool.defaultPinned.count + 1, scale: CGFloat = 1) -> CGFloat {
-        let wanted = collapsedHeight(scale: scale) + columnGap + columnHeight(items: items, scale: scale)
-        return max(collapsedHeight(scale: scale), min(wanted, bounds.maxY - originY))
+        max(collapsedHeight(scale: scale), min(openHeight(items: items, scale: scale), bounds.maxY - originY))
+    }
+
+    /// The panel around a launcher at `origin`, which stays where it is when
+    /// the column opens above or below it.
+    static func panelFrame(origin: CGPoint, in bounds: CGRect, items: Int, scale: CGFloat, open: Bool, down: Bool) -> CGRect {
+        let closed = collapsedHeight(scale: scale)
+        let top = origin.y + closed
+        let height = !open ? closed
+            : down ? max(closed, min(openHeight(items: items, scale: scale), top - bounds.minY))
+            : expandedHeight(originY: origin.y, in: bounds, items: items, scale: scale)
+        return CGRect(x: origin.x, y: open && down ? top - height : origin.y, width: width(scale: scale), height: height)
     }
 }
 
@@ -163,10 +185,12 @@ final class GraphicalTools: ObservableObject {
             if !recording { recordingPaused = false }
             refreshState()
             // The open column has one icon more while recording (Pause).
-            if recording != oldValue, let panel { place(at: panel.frame.origin) }
+            if recording != oldValue { place(at: launcherOrigin) }
         }
     }
     @Published var recordingPaused = false
+    /// The teacher's picture is switched on.
+    @Published private(set) var includesPicture = false
     /// How long the class has been going on; nil outside a class.
     @Published var classMinutes: Int?
     @Published private(set) var countdown: Countdown = .off
@@ -197,6 +221,9 @@ final class GraphicalTools: ObservableObject {
     /// The panel's frame is tall while the column is open or animating closed;
     /// `expanded` drives what the view shows.
     private var panelTall = false
+    /// Bottom-left corner of the launcher; the open panel may reach below it.
+    private var launcherOrigin = NSPoint.zero
+    @Published private(set) var opensDown = false
 
     static let idleDelay: TimeInterval = 5
 
@@ -234,12 +261,13 @@ final class GraphicalTools: ObservableObject {
 
     fileprivate func setSize(_ newSize: ToolbarSize) {
         guard newSize != size else { return }
+        let oldScale = size.scale
         size = newSize
         UserDefaults.standard.set(newSize.rawValue, forKey: Self.sizeKey)
-        guard let panel else { return }
-        let screen = NSScreen.screens.first { $0.visibleFrame.intersects(panel.frame) } ?? NSScreen.main
-        guard let bounds = screen?.visibleFrame else { return place(at: panel.frame.origin) }
-        place(at: GraphicalToolsLayout.resizedOrigin(from: panel.frame, toScale: newSize.scale, in: bounds))
+        guard let bounds = bounds(at: launcherOrigin, scale: oldScale) else { return }
+        let frame = NSRect(origin: launcherOrigin, size: NSSize(width: GraphicalToolsLayout.width(scale: oldScale),
+                                                                height: GraphicalToolsLayout.collapsedHeight(scale: oldScale)))
+        place(at: GraphicalToolsLayout.resizedOrigin(from: frame, toScale: newSize.scale, in: bounds))
     }
 
     /// Icon rows in the open column: the pinned tools plus More, and Pause
@@ -260,13 +288,22 @@ final class GraphicalTools: ObservableObject {
             pinned.append(tool)
         }
         UserDefaults.standard.set(pinned.map(\.rawValue), forKey: Self.pinnedKey)
-        if let panel { place(at: panel.frame.origin) }
+        place(at: launcherOrigin)
     }
 
     fileprivate func resetPinned() {
         pinned = ToolbarTool.defaultPinned
         UserDefaults.standard.removeObject(forKey: Self.pinnedKey)
-        if let panel { place(at: panel.frame.origin) }
+        place(at: launcherOrigin)
+    }
+
+    fileprivate func togglePicture() {
+        let store = UserDefaultsSettingsStore()
+        var settings = store.load()
+        settings.webcamEnabled.toggle()
+        store.save(settings)
+        includesPicture = settings.webcamEnabled
+        NotificationCenter.default.post(name: WebcamOverlayController.didSwitch, object: nil)
     }
 
     // MARK: Shortcuts
@@ -331,7 +368,7 @@ final class GraphicalTools: ObservableObject {
 
     func screenConfigurationChanged() {
         guard let panel, panel.isVisible else { return }
-        place(at: panel.frame.origin)
+        place(at: launcherOrigin)
     }
 
     /// Re-renders the labels after the app language changes.
@@ -378,22 +415,30 @@ final class GraphicalTools: ObservableObject {
         return window
     }
 
-    /// Places the launcher on whichever screen holds `origin` (falling back to
-    /// the main screen when that display was removed).
+    /// The whole of the screen nearest a launcher at `origin`, without the notch.
+    private func bounds(at origin: NSPoint, scale: CGFloat) -> NSRect? {
+        let areas = NSScreen.screens.map { screen in
+            var area = screen.frame
+            area.size.height -= screen.safeAreaInsets.top
+            return area
+        }
+        let middle = CGPoint(x: origin.x + GraphicalToolsLayout.width(scale: scale) / 2,
+                             y: origin.y + GraphicalToolsLayout.collapsedHeight(scale: scale) / 2)
+        return GraphicalToolsLayout.nearest(to: middle, in: areas).map { areas[$0] }
+    }
+
     private func place(at origin: NSPoint) {
-        guard let panel else { return }
-        let screen = NSScreen.screens.first { $0.visibleFrame.insetBy(dx: -1, dy: -1).contains(origin) }
-            ?? NSScreen.main
-        guard let bounds = screen?.visibleFrame else { return }
         let scale = size.scale
-        let clamped = GraphicalToolsLayout.clampedOrigin(origin, in: bounds, scale: scale)
+        guard let panel, let bounds = bounds(at: origin, scale: scale) else { return }
+        launcherOrigin = GraphicalToolsLayout.clampedOrigin(origin, in: bounds, scale: scale)
+        // Decided while closed, so the open column doesn't jump to the other side.
+        if !panelTall {
+            let down = GraphicalToolsLayout.opensDown(originY: launcherOrigin.y, in: bounds, items: columnItems, scale: scale)
+            if down != opensDown { opensDown = down }
+        }
         // Open: exactly as tall as the column needs, so there is no empty glass.
-        let height = panelTall
-            ? GraphicalToolsLayout.expandedHeight(originY: clamped.y, in: bounds, items: columnItems, scale: scale)
-            : GraphicalToolsLayout.collapsedHeight(scale: scale)
-        panel.setFrame(NSRect(x: clamped.x, y: clamped.y, width: GraphicalToolsLayout.width(scale: scale),
-                              height: height),
-                       display: true)
+        panel.setFrame(GraphicalToolsLayout.panelFrame(origin: launcherOrigin, in: bounds, items: columnItems, scale: scale,
+                                                       open: panelTall, down: opensDown), display: true)
     }
 
     // MARK: Idle fade
@@ -419,11 +464,11 @@ final class GraphicalTools: ObservableObject {
     // MARK: Dragging
 
     fileprivate func moveLauncher() {
-        guard !expanded, let panel else { return }
+        guard !expanded, panel != nil else { return }
         let mouse = NSEvent.mouseLocation
         if dragOffset == nil {
-            dragOffset = NSPoint(x: mouse.x - panel.frame.minX, y: mouse.y - panel.frame.minY)
-            dragStart = panel.frame.origin
+            dragOffset = NSPoint(x: mouse.x - launcherOrigin.x, y: mouse.y - launcherOrigin.y)
+            dragStart = launcherOrigin
         }
         if let dragOffset {
             place(at: NSPoint(x: mouse.x - dragOffset.x, y: mouse.y - dragOffset.y))
@@ -431,19 +476,19 @@ final class GraphicalTools: ObservableObject {
     }
 
     fileprivate func finishMovingLauncher() {
-        guard dragOffset != nil, let panel else { return }
+        guard dragOffset != nil else { return }
         if launcherMoved { lastDragEnded = Date() }
         dragOffset = nil
         dragStart = nil
-        UserDefaults.standard.set(["x": Double(panel.frame.minX), "y": Double(panel.frame.minY)],
+        UserDefaults.standard.set(["x": Double(launcherOrigin.x), "y": Double(launcherOrigin.y)],
                                   forKey: Self.positionKey)
     }
 
     /// A hand rarely keeps still during a click; only a real move counts as
     /// dragging the launcher.
     private var launcherMoved: Bool {
-        guard let dragStart, let panel else { return false }
-        return hypot(panel.frame.minX - dragStart.x, panel.frame.minY - dragStart.y) > 8
+        guard let dragStart else { return false }
+        return hypot(launcherOrigin.x - dragStart.x, launcherOrigin.y - dragStart.y) > 8
     }
 
     // MARK: Expand / collapse
@@ -466,7 +511,7 @@ final class GraphicalTools: ObservableObject {
         idle = false
         // Grow the window first so the column has room to animate into.
         panelTall = true
-        place(at: panel.frame.origin)
+        place(at: launcherOrigin)
         withAnimation(Self.openAnimation) { expanded = true }
         // The keyboard stays with the app beneath, so typing goes on; only
         // VoiceOver needs it here.
@@ -495,7 +540,7 @@ final class GraphicalTools: ObservableObject {
             MainActor.assumeIsolated {
                 guard let self, !self.expanded, self.panelTall else { return }
                 self.panelTall = false
-                if let panel = self.panel { self.place(at: panel.frame.origin) }
+                self.place(at: self.launcherOrigin)
             }
         }
     }
@@ -529,6 +574,8 @@ final class GraphicalTools: ObservableObject {
     }
 
     func refreshState() {
+        let picture = UserDefaultsSettingsStore().includesPicture
+        if picture != includesPicture { includesPicture = picture }
         var active: Set<ToolbarTool> = []
         if teaching.keystrokes.isActive { active.insert(.keystrokes) }
         if teaching.spotlight.isShowing { active.insert(.spotlight) }
@@ -555,12 +602,7 @@ private struct GraphicalToolsView: View {
 
     var body: some View {
         VStack(spacing: 5) {
-            if tools.expanded {
-                column
-                    .transition(reduceMotion
-                        ? .opacity
-                        : .move(edge: .bottom).combined(with: .opacity).combined(with: .scale(scale: 0.92, anchor: .bottom)))
-            }
+            if tools.expanded, !tools.opensDown { column.transition(transition(from: .bottom, .bottom)) }
             launcher
                 .frame(height: 50 * tools.size.scale)
                 .opacity(tools.idle && !tools.expanded ? 0.4 : 1)
@@ -569,9 +611,10 @@ private struct GraphicalToolsView: View {
                         .onChanged { _ in tools.moveLauncher() }
                         .onEnded { _ in tools.finishMovingLauncher() }
                 )
+            if tools.expanded, tools.opensDown { column.transition(transition(from: .top, .top)) }
         }
         .padding(3)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: tools.opensDown ? .top : .bottom)
         .environment(\.chromeIconScale, tools.size.scale)
         // Otherwise VoiceOver gives the launcher the frame of the whole column.
         .accessibilityElement(children: .contain)
@@ -581,6 +624,11 @@ private struct GraphicalToolsView: View {
     }
 
     // MARK: Column
+
+    private func transition(from edge: Edge, _ anchor: UnitPoint) -> AnyTransition {
+        reduceMotion ? .opacity
+            : .move(edge: edge).combined(with: .opacity).combined(with: .scale(scale: 0.92, anchor: anchor))
+    }
 
     private var column: some View {
         // Never taller than its content: no empty glass above the icons.
@@ -724,6 +772,8 @@ private struct GraphicalToolsView: View {
     @ViewBuilder private var recordItems: some View {
         item(L10n.t("Entire Screen", "全螢幕"), "display", .toggleRecording(region: false))
         item(L10n.t("Region", "區域"), "rectangle.dashed", .toggleRecording(region: true))
+        Divider()
+        MenuChoice(L10n.t("Show My Picture", "顯示我的頭像"), isOn: tools.includesPicture) { tools.togglePicture() }
     }
 
     /// An unpinned tool as a "More" entry.
@@ -876,7 +926,7 @@ private struct GraphicalToolsView: View {
             ? L10n.t("Close Toolbar", "收合工具列")
             : tools.classMinutes.map { L10n.t("Open Toolbar · in class for \($0) min", "展開工具列 · 已上課 \($0) 分") }
                 ?? L10n.t("Open Toolbar", "展開工具列")
-        let symbol = tools.expanded ? "chevron.down" : (tools.recording ? "record.circle.fill" : "square.grid.2x2")
+        let symbol = tools.expanded ? (tools.opensDown ? "chevron.up" : "chevron.down") : (tools.recording ? "record.circle.fill" : "square.grid.2x2")
         let onNames = ToolbarTool.allCases.filter { tools.activeTools.contains($0) }.map(\.title)
         let control = Button { tools.toggleExpanded() } label: {
             launcherSign(symbol)
@@ -911,6 +961,8 @@ private final class ToolsPanel: NSPanel {
 
     override var canBecomeKey: Bool { NSWorkspace.shared.isVoiceOverEnabled }
     override var canBecomeMain: Bool { false }
+    // It may cover the menu bar and the Dock.
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
 
     override func cancelOperation(_ sender: Any?) { onDismiss?() }
 
