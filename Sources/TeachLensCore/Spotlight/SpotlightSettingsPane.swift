@@ -44,7 +44,6 @@ struct SpotlightSettingsPane: View {
                 slider(L10n.t("Ring size", "光圈大小"), "\(Int(draft.highlightDiameter)) pt") {
                     Slider(value: $draft.highlightDiameter, in: 30...120, step: 2)
                 }
-                Toggle(L10n.t("Shake the mouse to find the cursor", "搖動滑鼠找游標"), isOn: $draft.shakeToFind)
             }
         }
         .formStyle(.grouped)

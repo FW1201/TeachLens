@@ -4,7 +4,6 @@ import AppKit
 @MainActor
 enum TeachingSelfTests {
     static func run() throws {
-        try testShakeDetector()
         try testBilingualMerge()
         try testCaptionRefinement()
         try testPauseDetector()
@@ -699,7 +698,7 @@ enum TeachingSelfTests {
     /// Times and confidences as macOS returned them for spoken test sentences.
     private static func testBilingualMerge() throws {
         let known: Set<String> = ["upload", "share", "feedback", "the", "key", "point", "here", "is", "keep", "pointers",
-                                  "feed", "back", "drive", "google", "tong", "and"]
+                                  "feed", "back", "drive", "google", "tong", "and", "answer", "should", "be", "prom", "prompt"]
         let merge = BilingualMerge(isWord: { known.contains($0.lowercased()) },
                                    correction: { $0 == "empafize" ? "empathize" : nil })
         func words(_ list: [(String, Double, Double, Double)]) -> [SpokenWord] {
@@ -710,7 +709,7 @@ enum TeachingSelfTests {
                             ("Google", 3.4, 4.0, 0.91), ("drive", 4.0, 4.4, 0.89), ("然", 4.4, 4.6, 0.96), ("後", 4.6, 4.7, 0.99)]),
             english: words([("tang", 2.2, 2.4, 0.27), ("and", 2.4, 2.6, 0.23), ("upload,", 2.6, 3.3, 0.37),
                             ("Google", 3.4, 3.9, 0.84), ("Drive,", 3.9, 4.4, 0.59), ("yang", 4.4, 4.6, 0.39)]))
-        try expect(upload == "檔案 upload 到 Google drive 然後", "The English model should spell the English words, got \(upload)")
+        try expect(upload == "檔案 upload 到 Google Drive 然後", "The English model should spell the English words, got \(upload)")
         let sentence = merge.text(
             chinese: words([("the", 0, 0.2, 0.79), ("keep", 0.2, 0.5, 0.7), ("pointers", 0.5, 1.2, 0.69), ("feed", 1.2, 1.6, 0.8),
                             ("back", 1.6, 1.8, 0.8), ("學", 1.8, 2, 1), ("生", 2, 2.2, 1)]),
@@ -720,6 +719,14 @@ enum TeachingSelfTests {
         let kept = merge.text(chinese: words([("empafize", 3.9, 4.9, 0.68), ("同", 4.9, 5.2, 1), ("理", 5.2, 5.3, 1)]),
                               english: words([("Tong", 1.9, 5.2, 0.46), ("Li", 5.2, 5.3, 0.16)]))
         try expect(kept == "empathize 同理", "Chinese syllables must not replace a word, got \(kept)")
+        let answer = merge.text(
+            chinese: words([("的", 0.5, 0.7, 1), ("ar", 0.7, 1.4, 0.68), ("是", 1.4, 1.6, 1), ("B", 1.6, 1.9, 0.53), ("因", 1.9, 2.1, 1)]),
+            english: words([("answer", 0.9, 1.1, 0.76), ("should", 1.2, 1.6, 0.94), ("be", 1.7, 1.9, 0.93)]))
+        try expect(answer == "的 answer 是 B 因", "是 is not \"should\" and B is not \"be\", got \(answer)")
+        let prompt = merge.text(chinese: words([("把", 0.3, 0.5, 1), ("prom", 0.5, 1, 0.69), ("貼", 1, 1.2, 1)]),
+                                english: words([("prompt,", 0.8, 1.1, 0.29)]))
+        try expect(prompt == "把 prompt 貼", "The fuller spelling should win, got \(prompt)")
+        try expect(BilingualMerge.taiwanese("在裏麵復習賬號") == "在裡面複習帳號", "Characters should be the ones Taiwan uses")
         try expect(merge.text(chinese: words([("今", 0, 0.2, 1), ("天，", 0.2, 0.4, 1), ("好", 0.4, 0.6, 1)]), english: []) == "今天，好",
                    "Chinese stays as it is")
         try expect(BilingualMerge.taiwanese("即時的迴饋，會迴傳；迴圈和巡迴不變") == "即時的回饋，會回傳；迴圈和巡迴不變", "迴 should read 回 in Taiwan")
@@ -767,40 +774,6 @@ enum TeachingSelfTests {
         try expect(captions.transcript[0].text == "檔案 upload 到", "A result for a cleared transcript is dropped")
         try expect(!CaptionSettings.canMix || CaptionSettings.languages[0].id == CaptionSettings.mixed, "The mixed mode is on offer")
         try expect(CaptionController.shortLanguage(CaptionSettings.mixed) == "中EN", "The chip names both languages")
-    }
-
-    private static func testShakeDetector() throws {
-        var detector = ShakeDetector()
-        var fired = false
-        var t: TimeInterval = 0
-        // Back-and-forth 80 pt swings, 50 ms apart.
-        for i in 0..<12 {
-            let x = i.isMultiple(of: 2) ? 100.0 : 180.0
-            for step in 0..<4 {
-                let from = i.isMultiple(of: 2) ? 180.0 : 100.0
-                let value = from + (x - from) * Double(step + 1) / 4
-                if detector.add(x: value, at: t) { fired = true }
-                t += 0.012
-            }
-        }
-        try expect(fired, "A quick back-and-forth shake should be recognised")
-
-        var calm = ShakeDetector()
-        var calmFired = false
-        for i in 0..<200 {
-            if calm.add(x: Double(i) * 2, at: Double(i) * 0.016) { calmFired = true }
-        }
-        try expect(!calmFired, "Steady movement in one direction is not a shake")
-
-        // What teachers do while explaining: circle a word, underline it, point to and fro.
-        func fires(_ point: (Double) -> (Double, Double)) -> Bool {
-            var detector = ShakeDetector()
-            return (0..<240).contains { let t = Double($0) / 60; let p = point(t); return detector.add(x: p.0, y: p.1, at: t) }
-        }
-        try expect(!fires { (300 + 80 * cos($0 * 20), 300 + 80 * sin($0 * 20)) }, "Quick circles are not a shake")
-        try expect(!fires { (300 + 25 * sin($0 * 30), 300) }, "A small wiggle is not a shake")
-        try expect(!fires { (300 + 200 * sin($0 * 9), 300) }, "Pointing to and fro is not a shake")
-        try expect(fires { (300 + 90 * sin($0 * 28), 300 + 10 * sin($0 * 28)) }, "A real shake still counts")
     }
 
     private static func testSpotlightPathContainsPointer() throws {

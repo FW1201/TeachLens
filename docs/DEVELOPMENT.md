@@ -8,7 +8,7 @@ Building, testing, signing and releasing TeachLens. For installation and usage s
 |---|---|
 | `Sources/TeachLensCore/App, Core, Overlay, Annotations, Capture, Settings, Hotkeys` | Inherited from ZoomIt for Mac: zoom, live zoom, drawing, snip/OCR, recording, panorama, break timer, DemoType/DemoMirror |
 | `Sources/TeachLensCore/Keystroke/` | Swift port of Keyviz: event tap, key maps, Keyviz state machine, pill HUD (Liquid Glass on macOS 26), Windows equivalents, settings pane |
-| `Sources/TeachLensCore/Spotlight/` | Spotlight, cursor highlight, shake-to-find |
+| `Sources/TeachLensCore/Spotlight/` | Spotlight, cursor highlight |
 | `Sources/TeachLensCore/Captions/` | Live captions (Speech framework), transcript and SRT/VTT export |
 | `Sources/TeachLensCore/Modes/` | Course-mode presets |
 | `Sources/TeachLensCore/SelfTest/` | `swift run TeachLensSelfTest` checks (no window server needed for most) |

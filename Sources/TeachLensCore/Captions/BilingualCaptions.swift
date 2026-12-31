@@ -41,18 +41,23 @@ struct BilingualMerge {
             let before = index > span.count ? chinese[index - span.count - 1].end - 0.05 : -1
             let after = index < chinese.count ? chinese[index].start + 0.05 : .infinity
             let from = max(before, span[0].start - 0.4), to = min(after, span[span.count - 1].end + 0.4)
-            for word in better(of: span, english: english.filter { $0.middle > from && $0.middle < to }) { Self.append(word, to: &result) }
+            // A word that reaches far into the Chinese is a Chinese syllable: 是 sounds like "should".
+            let candidates = english.filter { min($0.end, to) - max($0.start, from) >= ($0.end - $0.start) * 0.7 && $0.middle > from && $0.middle < to }
+            for word in better(of: span, english: candidates) { Self.append(word, to: &result) }
         }
         // "Meet" after "Google" is heard as a Chinese or English syllable.
         for wrong in ["Google Me", "Google me", "Google Mit", "Google mit", "Google meat"] where result.contains(wrong) {
             result = result.replacingOccurrences(of: "\\b\(wrong)\\b(?! [A-Za-z])", with: "Google Meet",
                                                  options: .regularExpression)
         }
+        result = result.replacingOccurrences(of: "\\bChat GPT\\b", with: "ChatGPT", options: .regularExpression)
         return Self.taiwanese(result)
     }
 
     /// The spelling to show for one run of English inside the sentence.
     private func better(of span: [SpokenWord], english: [SpokenWord]) -> [String] {
+        // "B" in "the answer is B" is a letter, not "be".
+        if span.count == 1, Self.bare(span[0].text).count == 1 { return [span[0].text] }
         let from = span[0].start - 0.15, to = span[span.count - 1].end + 0.1
         var heard = english.filter { word in
             // Nobody takes that long for a word: it is Chinese the model gave up on.
@@ -60,7 +65,10 @@ struct BilingualMerge {
             // Chinese syllables sound like English words; at the edges only a
             // word the model is sure of counts.
             let inside = word.middle > from && word.middle < to
-            return word.confidence >= (inside ? 0.3 : 0.7) && isWord(Self.bare(word.text))
+            let bare = Self.bare(word.text)
+            // Both models heard nearly the same letters: "prom" and "prompt".
+            let alike = inside && span.contains { Self.isAlike(Self.bare($0.text), bare) }
+            return word.confidence >= (alike ? 0.15 : inside ? 0.3 : 0.7) && isWord(bare)
         }
         // 的 and 案 sound like "the" and "and".
         let small: Set<String> = ["the", "and", "a", "an", "of", "to", "in"]
@@ -69,10 +77,14 @@ struct BilingualMerge {
         }
         while isStray(heard.first) { heard.removeFirst() }
         while isStray(heard.last) { heard.removeLast() }
-        // A word heard for part of the time can't stand in for all of it.
+        // A word heard for part of the time can't stand in for all of it. The
+        // Chinese model counts the silence around a word, so half is enough.
         let spoken = span.reduce(0) { $0 + $1.end - $1.start }
         let covered = heard.reduce(0) { $0 + $1.end - $1.start }
-        if covered >= spoken * 0.6, score(heard) > score(span) {
+        let completes = heard.count == 1 && span.count == 1 && Self.isAlike(Self.bare(span[0].text), Self.bare(heard[0].text))
+        // The Chinese model is surer of its English than it should be.
+        let sure = heard.allSatisfy { $0.confidence >= 0.7 }
+        if covered >= spoken * (sure ? 0.25 : 0.45) || completes, completes || score(heard) > score(span) * 0.55 {
             var words = heard.map { word in
                 let bare = Self.bare(word.text)
                 return correction(bare) ?? bare
@@ -92,6 +104,11 @@ struct BilingualMerge {
     private func score(_ words: [SpokenWord]) -> Double {
         guard !words.isEmpty else { return 0 }
         return words.reduce(0) { $0 + $1.confidence * (isWord(Self.bare($1.text)) ? 1 : 0.3) } / Double(words.count)
+    }
+
+    /// `long` starts like `short` and only goes on.
+    static func isAlike(_ short: String, _ long: String) -> Bool {
+        short.count >= 4 && long.count > short.count && long.count <= short.count + 3 && long.lowercased().hasPrefix(short.lowercased())
     }
 
     static func isLatin(_ text: String) -> Bool {
@@ -126,8 +143,13 @@ struct BilingualMerge {
         result += text
     }
 
-    /// The model writes 迴 for every 回; Taiwan keeps it for a few words.
-    static func taiwanese(_ text: String) -> String {
+    /// The model writes 迴 for every 回; Taiwan keeps it for a few words. It
+    /// also mixes in characters Taiwan writes otherwise.
+    static func taiwanese(_ original: String) -> String {
+        var text = original
+        for (wrong, right) in [("裏麵", "裡面"), ("裏", "裡"), ("賬", "帳"), ("復習", "複習")] {
+            text = text.replacingOccurrences(of: wrong, with: right)
+        }
         guard text.contains("迴") else { return text }
         let keep: Set<String> = ["迴圈", "迴路", "迴避", "迴旋", "迴轉", "迴響", "迴盪", "迴廊", "迴歸", "迴紋"]
         let before: Set<Character> = ["輪", "巡", "迂", "遞"]
@@ -177,6 +199,11 @@ final class EnglishSpelling {
             $0.lowercased() == word.lowercased() || (!ordinary && word.count >= 5 && $0.count >= 5 && Self.distance($0, word) == 1)
         }) { return name }
         guard !isWord(word), word.count >= 4 else { return nil }
+        // "th" and "ph" are heard as "f": "empafize" is "empathize".
+        for sound in ["th", "ph"] {
+            let other = word.replacingOccurrences(of: "f", with: sound)
+            if other != word, isWord(other) { return other }
+        }
         let guesses = NSSpellChecker.shared.guesses(
             forWordRange: NSRange(location: 0, length: (word as NSString).length), in: word, language: "en",
             inSpellDocumentWithTag: 0) ?? []

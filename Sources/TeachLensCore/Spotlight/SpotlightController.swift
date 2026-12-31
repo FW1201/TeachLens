@@ -13,8 +13,6 @@ struct SpotlightSettings: Codable, Equatable, Sendable {
     var highlightEnabled = false
     var highlightDiameter: Double = 56
     var highlightColor: HighlightColor = .yellow
-    /// Shaking the mouse briefly shows a large ring around the pointer.
-    var shakeToFind = true
     /// Global toggle hotkey for the spotlight (default Control+Shift+0).
     var toggleKeyCode = 29
     var toggleModifiers: UInt = (1 << 18) | (1 << 17)
@@ -22,7 +20,7 @@ struct SpotlightSettings: Codable, Equatable, Sendable {
     init() {}
 
     private enum CodingKeys: String, CodingKey {
-        case radius, dimming, shape, highlightEnabled, highlightDiameter, highlightColor, shakeToFind
+        case radius, dimming, shape, highlightEnabled, highlightDiameter, highlightColor
         case toggleKeyCode, toggleModifiers
     }
 
@@ -35,7 +33,6 @@ struct SpotlightSettings: Codable, Equatable, Sendable {
         highlightEnabled = try c.decodeIfPresent(Bool.self, forKey: .highlightEnabled) ?? d.highlightEnabled
         highlightDiameter = try c.decodeIfPresent(Double.self, forKey: .highlightDiameter) ?? d.highlightDiameter
         highlightColor = (try? c.decodeIfPresent(HighlightColor.self, forKey: .highlightColor)) ?? d.highlightColor
-        shakeToFind = try c.decodeIfPresent(Bool.self, forKey: .shakeToFind) ?? d.shakeToFind
         toggleKeyCode = try c.decodeIfPresent(Int.self, forKey: .toggleKeyCode) ?? d.toggleKeyCode
         toggleModifiers = try c.decodeIfPresent(UInt.self, forKey: .toggleModifiers) ?? d.toggleModifiers
     }
@@ -95,54 +92,8 @@ struct SpotlightSettingsStore {
     }
 }
 
-/// Detects a "shake" gesture: several quick, wide, level swings. Circling a
-/// word, underlining it or moving to and fro while explaining is not a shake.
-struct ShakeDetector: Sendable {
-    var window: TimeInterval = 0.8
-    var requiredReversals = 5
-    var minimumSegment: Double = 60
-
-    private var lastX: Double?
-    private var direction = 0
-    private var segmentStartX: Double = 0
-    private var lastY: Double?
-    /// Up and down travel since the last turn.
-    private var climb: Double = 0
-    private var reversals: [TimeInterval] = []
-    private var lastTrigger: TimeInterval = -10
-
-    /// Feeds a pointer sample; returns true when a shake is recognised.
-    mutating func add(x: Double, y: Double = 0, at time: TimeInterval) -> Bool {
-        defer { (lastX, lastY) = (x, y) }
-        climb += abs(y - (lastY ?? y))
-        guard let lastX else {
-            segmentStartX = x
-            return false
-        }
-        let dx = x - lastX
-        guard abs(dx) > 0.5 else { return false }
-        let newDirection = dx > 0 ? 1 : -1
-        if newDirection != direction {
-            let width = abs(lastX - segmentStartX)
-            if direction != 0 && width >= minimumSegment && climb < width * 0.7 {
-                reversals.append(time)
-            }
-            direction = newDirection
-            segmentStartX = lastX
-            climb = 0
-        }
-        reversals.removeAll { time - $0 > window }
-        if reversals.count >= requiredReversals && time - lastTrigger > 1.0 {
-            reversals.removeAll()
-            lastTrigger = time
-            return true
-        }
-        return false
-    }
-}
-
-/// Dims the screen except around the pointer, draws an optional cursor ring
-/// and a "find my cursor" pulse. Click-through; follows the pointer's screen.
+/// Dims the screen except around the pointer and draws an optional cursor
+/// ring. Click-through; follows the pointer's screen.
 ///
 /// Performance: every shape is drawn once and then only moved. While
 /// something is visible a display link moves it, once per screen refresh
@@ -163,27 +114,23 @@ final class SpotlightController: NSObject, NSMenuItemValidation {
     private let surroundLayers = (0..<4).map { _ in CALayer() }
     private let rimLayer = CAShapeLayer()
     private let haloLayer = CAShapeLayer()
-    private let pulseLayer = CAShapeLayer()
+    /// Click rings while the highlight ring is on: in the same window, so the
+    /// two can never be a frame apart.
+    private let ringClicks = ClickEffectView(frame: .zero)
     /// Moves the layers while something is on screen.
     private var displayLink: CADisplayLink?
-    /// Samples the pointer for "shake to find" while nothing is on screen.
-    private var shakeTimer: Timer?
     /// Notices that the pointer started moving again.
     private var wakeTimer: Timer?
     private var wakeMonitors: [Any] = []
     private var tracking = false
     private var lastMoveAt: TimeInterval = 0
-    /// The pulse from a shake is on screen although nothing else is.
-    private var pulsing = false
-    private var pulseGeneration = 0
     private var screenObserver: NSObjectProtocol?
     private var lastPoint: NSPoint = .zero
-    private var shake = ShakeDetector()
     private var escapeMonitors: [Any] = []
     /// Spotlight that is fading out: still drawn until the fade ends.
     private var fadingOut = false
-    /// "Hide all overlays" (⌃⌥⌘H): the cursor halo and shake-to-find pause
-    /// too, without changing the saved settings.
+    /// "Hide all overlays" (⌃⌥⌘H): the cursor halo pauses too,
+    /// without changing the saved settings.
     private(set) var suspended = false
 
     func setSuspended(_ value: Bool) {
@@ -197,9 +144,9 @@ final class SpotlightController: NSObject, NSMenuItemValidation {
     var isShowing: Bool { spotlightOn && !suspended }
 
     var onHotkeyChange: (() -> Void)?
-    /// The highlight ring moved (screen coordinates), in the same frame.
-    var onRingMove: ((NSPoint) -> Void)?
-    var showsRing: Bool { settings.highlightEnabled && !suspended }
+    private var showsRing: Bool { settings.highlightEnabled && !suspended }
+    /// Where click rings belong while the highlight ring is on screen.
+    var clickRings: ClickEffectView? { showsRing && panel != nil ? ringClicks : nil }
 
     /// Live zoom covers the screen; the ring and the spotlight go above it.
     private static let ordinaryLevel = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue - 2)
@@ -324,10 +271,8 @@ final class SpotlightController: NSObject, NSMenuItemValidation {
 
     /// Something is drawn around the pointer.
     private var showsSomething: Bool {
-        !suspended && (spotlightOn || fadingOut || settings.highlightEnabled || pulsing)
+        !suspended && (spotlightOn || fadingOut || settings.highlightEnabled)
     }
-
-    private var isNeeded: Bool { showsSomething || (!suspended && settings.shakeToFind) }
 
     private func refreshRunningState() {
         if showsSomething {
@@ -337,11 +282,11 @@ final class SpotlightController: NSObject, NSMenuItemValidation {
             updateLayers()
             panel?.orderFrontRegardless()
         } else {
-            // Waiting for a shake needs no full-screen window.
             panel?.orderOut(nil)
         }
+        if !showsRing { ringClicks.clear() }
         stopTracking()
-        if isNeeded {
+        if showsSomething {
             startWaiting()
             startTracking()
         } else {
@@ -356,7 +301,7 @@ final class SpotlightController: NSObject, NSMenuItemValidation {
     /// monitors don't report.
     private func startWaiting() {
         stopWaiting()
-        let timer = Timer(timeInterval: showsSomething ? 0.2 : 0.1, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: 0.2, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.makeRoomForDialog()
                 guard let self, !self.tracking, NSEvent.mouseLocation != self.lastPoint else { return }
@@ -366,7 +311,6 @@ final class SpotlightController: NSObject, NSMenuItemValidation {
         timer.tolerance = 0.03
         RunLoop.main.add(timer, forMode: .common)
         wakeTimer = timer
-        guard showsSomething else { return }
         let moves: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged]
         if let global = NSEvent.addGlobalMonitorForEvents(matching: moves, handler: { [weak self] _ in
             MainActor.assumeIsolated { self?.startTracking() }
@@ -391,30 +335,20 @@ final class SpotlightController: NSObject, NSMenuItemValidation {
     }
 
     private func startTracking() {
-        guard !tracking else { return }
+        guard !tracking, showsSomething, let view = panel?.contentView else { return }
         tracking = true
         lastMoveAt = ProcessInfo.processInfo.systemUptime
-        if showsSomething, let view = panel?.contentView {
-            if displayLink == nil {
-                let link = view.displayLink(target: self, selector: #selector(displayFrame(_:)))
-                link.add(to: .main, forMode: .common)
-                displayLink = link
-            }
-            displayLink?.isPaused = false
-        } else {
-            let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
-                MainActor.assumeIsolated { self?.pointerFrame() }
-            }
-            RunLoop.main.add(timer, forMode: .common)
-            shakeTimer = timer
+        if displayLink == nil {
+            let link = view.displayLink(target: self, selector: #selector(displayFrame(_:)))
+            link.add(to: .main, forMode: .common)
+            displayLink = link
         }
+        displayLink?.isPaused = false
         pointerFrame()
     }
 
     private func stopTracking() {
         tracking = false
-        shakeTimer?.invalidate()
-        shakeTimer = nil
         displayLink?.isPaused = true
     }
 
@@ -426,11 +360,6 @@ final class SpotlightController: NSObject, NSMenuItemValidation {
     private func pointerFrame() {
         let now = ProcessInfo.processInfo.systemUptime
         let mouse = NSEvent.mouseLocation
-        // Selecting, dragging and drawing also go to and fro.
-        if NSEvent.pressedMouseButtons != 0 { shake = ShakeDetector() }
-        if settings.shakeToFind, !suspended, shake.add(x: Double(mouse.x), y: Double(mouse.y), at: now) {
-            pulseNow()
-        }
         guard mouse != lastPoint else {
             if now - lastMoveAt > 0.5 { stopTracking() }
             return
@@ -480,31 +409,34 @@ final class SpotlightController: NSObject, NSMenuItemValidation {
         view.autoresizingMask = [.width, .height]
         let root = CALayer()
         view.layer = root
-        for layer in [dimLayer, holeLayer, rimLayer, haloLayer, pulseLayer] + surroundLayers {
+        for layer in [dimLayer, holeLayer, rimLayer, haloLayer] + surroundLayers {
             layer.actions = ["path": NSNull(), "position": NSNull(), "bounds": NSNull(), "opacity": NSNull(),
                              "transform": NSNull(), "backgroundColor": NSNull(), "fillColor": NSNull(), "hidden": NSNull()]
         }
         for layer in surroundLayers + [holeLayer, rimLayer] { dimLayer.addSublayer(layer) }
-        for layer in [dimLayer, haloLayer, pulseLayer] { root.addSublayer(layer) }
+        for layer in [dimLayer, haloLayer] { root.addSublayer(layer) }
         // The pieces don't overlap, so fading each one looks the same as
         // fading them together and needs no off-screen pass.
         dimLayer.allowsGroupOpacity = false
         holeLayer.fillRule = .evenOdd
         rimLayer.fillColor = NSColor.clear.cgColor
         haloLayer.lineWidth = 3
-        pulseLayer.fillColor = NSColor.clear.cgColor
-        pulseLayer.lineWidth = 6
-        pulseLayer.opacity = 0
         // The spotlight fades in from nothing (see fadeSpotlight).
         dimLayer.opacity = 0
-        panel.contentView = view
+        let content = NSView(frame: view.frame)
+        for part in [view, ringClicks] {
+            part.frame = content.bounds
+            part.autoresizingMask = [.width, .height]
+            content.addSubview(part)
+        }
+        panel.contentView = content
         self.panel = panel
         applyScale()
     }
 
     private func applyScale() {
         let scale = panel?.backingScaleFactor ?? 2
-        for layer in [holeLayer, rimLayer, haloLayer, pulseLayer] { layer.contentsScale = scale }
+        for layer in [holeLayer, rimLayer, haloLayer] { layer.contentsScale = scale }
     }
 
     /// Draws every shape around (0, 0); `updateLayers` then only moves them.
@@ -532,7 +464,6 @@ final class SpotlightController: NSObject, NSMenuItemValidation {
         haloLayer.path = CGPath(ellipseIn: CGRect(x: -r, y: -r, width: r * 2, height: r * 2), transform: nil)
         haloLayer.strokeColor = color.withAlphaComponent(0.95).cgColor
         haloLayer.fillColor = color.withAlphaComponent(0.22).cgColor
-        pulseLayer.strokeColor = color.cgColor
         dimLayer.isHidden = !(spotlightOn || fadingOut)
         haloLayer.isHidden = !settings.highlightEnabled || suspended
         CATransaction.commit()
@@ -550,8 +481,7 @@ final class SpotlightController: NSObject, NSMenuItemValidation {
         CATransaction.setDisableActions(true)
         dimLayer.position = CGPoint(x: (p.x * scale).rounded() / scale, y: (p.y * scale).rounded() / scale)
         haloLayer.position = p
-        pulseLayer.position = p
-        if showsRing { onRingMove?(mouse) }
+        ringClicks.follow(p)
         CATransaction.commit()
     }
 
@@ -583,48 +513,6 @@ final class SpotlightController: NSObject, NSMenuItemValidation {
         }
     }
 
-    /// Shows the "find my cursor" pulse now (a shake, or Settings ▸ Check & Test).
-    func pulseNow() {
-        pulseGeneration += 1
-        let generation = pulseGeneration
-        if !showsSomething {
-            // Nothing else is on screen: bring the panel up just for the pulse.
-            pulsing = true
-            refreshRunningState()
-        } else {
-            pulsing = true
-        }
-        runPulse()
-        Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 1_000_000_000)
-            guard let self, self.pulseGeneration == generation else { return }
-            self.pulsing = false
-            if !self.showsSomething { self.refreshRunningState() }
-        }
-    }
-
-    private func runPulse() {
-        let r: CGFloat = 70
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        pulseLayer.bounds = CGRect(x: 0, y: 0, width: r * 2, height: r * 2)
-        pulseLayer.path = CGPath(ellipseIn: pulseLayer.bounds, transform: nil)
-        CATransaction.commit()
-
-        let scale = CABasicAnimation(keyPath: "transform.scale")
-        // With Reduce Motion the ring only fades.
-        scale.fromValue = TeachLensChrome.reduceMotion ? 1.0 : 3.0
-        scale.toValue = TeachLensChrome.reduceMotion ? 1.0 : 0.6
-        let fade = CAKeyframeAnimation(keyPath: "opacity")
-        fade.values = [0, 1, 1, 0]
-        fade.keyTimes = [0, 0.15, 0.7, 1]
-        let group = CAAnimationGroup()
-        group.animations = [scale, fade]
-        group.duration = 0.9
-        group.timingFunction = CAMediaTimingFunction(name: .easeOut)
-        pulseLayer.add(group, forKey: "pulse")
-    }
-
     // MARK: Menu
 
     func makeMenu() -> NSMenu {
@@ -636,7 +524,6 @@ final class SpotlightController: NSObject, NSMenuItemValidation {
             menu.addItem(item)
         }
         add(L10n.t("Cursor Highlight", "游標光圈"), #selector(toggleHighlight))
-        add(L10n.t("Shake to Find Cursor", "搖動找游標"), #selector(toggleShake))
         menu.addItem(.separator())
         for shape in SpotlightShape.allCases {
             add(shape.title, #selector(setShape(_:)), shape.rawValue)
@@ -652,7 +539,6 @@ final class SpotlightController: NSObject, NSMenuItemValidation {
         return menu
     }
 
-    @objc private func toggleShake() { update { $0.shakeToFind.toggle() } }
     @objc private func largerSpotlight() { update { $0.radius += 30 } }
     @objc private func smallerSpotlight() { update { $0.radius -= 30 } }
     @objc private func darker() { update { $0.dimming += 0.1 } }
@@ -675,8 +561,6 @@ final class SpotlightController: NSObject, NSMenuItemValidation {
             menuItem.state = isShowing ? .on : .off
         case #selector(toggleHighlight):
             menuItem.state = settings.highlightEnabled ? .on : .off
-        case #selector(toggleShake):
-            menuItem.state = settings.shakeToFind ? .on : .off
         case #selector(setShape(_:)):
             menuItem.state = raw == settings.shape.rawValue ? .on : .off
         case #selector(setColor(_:)):

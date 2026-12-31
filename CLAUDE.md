@@ -4,8 +4,9 @@ Read [`AGENTS.md`](AGENTS.md) first: build commands, code map and conventions.
 
 ## Status (2026-12-31)
 
-- 2026-12-31, not released (`VERSION` is still beta.11): click rings follow the pointer, live zoom
-  follows by display link and stays under the ring, stricter shake-to-find, caption on/off notices
+- 2026-12-31, not released (`VERSION` is still beta.11): shake-to-find and the growing click rings are
+  gone at the owner's request (the highlight ring and its size stay); click rings share the ring's
+  window; live zoom follows by display link and stays under the ring; caption on/off notices
   and top/bottom edge, mixed Chinese and English captions (`BilingualCaptions.swift`, macOS 26+),
   window mirroring no longer picks the pointer. Checked by program only; the owner's cases are in
   section 23 of the checklist.

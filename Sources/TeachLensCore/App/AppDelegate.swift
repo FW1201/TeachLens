@@ -121,9 +121,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         modeCoordinator.onToggleSpotlight = { [weak spotlightController] in
             spotlightController?.toggleSpotlight()
         }
-        // One movement for every ring around the pointer.
-        spotlightController.onRingMove = { [weak keystrokeController] in keystrokeController?.pointerRingMoved(to: $0) }
-        keystrokeController.pointerHasRing = { [weak spotlightController] in spotlightController?.showsRing ?? false }
+        keystrokeController.highlightRings = { [weak spotlightController] in spotlightController?.clickRings }
         liveZoomObserver = NotificationCenter.default.addObserver(
             forName: ZoomCanvasView.liveZoomFollowing, object: nil, queue: nil
         ) { [weak spotlightController] note in
