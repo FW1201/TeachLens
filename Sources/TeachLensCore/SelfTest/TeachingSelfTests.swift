@@ -726,6 +726,23 @@ enum TeachingSelfTests {
         let prompt = merge.text(chinese: words([("把", 0.3, 0.5, 1), ("prom", 0.5, 1, 0.69), ("貼", 1, 1.2, 1)]),
                                 english: words([("prompt,", 0.8, 1.1, 0.29)]))
         try expect(prompt == "把 prompt 貼", "The fuller spelling should win, got \(prompt)")
+        // What the models really heard for 用 Claude 來寫, 存在 cloud 雲端 and Anthropic.
+        let claude = merge.text(chinese: words([("用", 0.8, 1, 1), ("cloud", 1, 1.6, 0.65), ("來", 1.6, 1.8, 1)]),
+                                english: words([("quad,", 1.4, 1.7, 0.34)]))
+        try expect(claude == "用 Claude 來", "Claude is not a cloud, got \(claude)")
+        let cloud = merge.text(chinese: words([("在", 0.6, 0.8, 1), ("cloud", 0.8, 1.6, 0.81), ("雲", 1.6, 1.8, 1)]),
+                               english: words([("cloud,", 1.3, 1.6, 0.26)]))
+        try expect(cloud == "在 cloud 雲", "A cloud should stay a cloud, got \(cloud)")
+        let anthropic = merge.text(chinese: words([("OpenI", 0, 0.7, 0.77), ("和", 0.8, 1, 1), ("antroket", 1.1, 2, 0.53), ("都", 2, 2.2, 1)]),
+                                   english: words([("Open", 0, 0.3, 0.89), ("AI,", 0.5, 0.8, 0.53), ("Anthropic,", 1.1, 2.9, 0.61)]))
+        try expect(anthropic == "OpenAI 和 Anthropic 都", "Names in pieces should be joined, got \(anthropic)")
+        try expect(SpokenNames.joined(in: "用 cloud code 和 anti gravity，cloud 雲端") == "用 Claude Code 和 Antigravity，cloud 雲端",
+                   "A finished sentence should show whole names")
+        for (heard, name) in [("gemini", "Gemini"), ("codex", "Codex"), ("Grock", "Grok"), ("llm", "LLM")] {
+            try expect(SpokenNames.name(heard) == name, "\(heard) should read \(name)")
+        }
+        try expect(SpokenNames.near("Antergravity") == "Antigravity" && SpokenNames.near("table") == nil, "Only near misses are names")
+        try expect(SpokenNames.all.count <= 100, "macOS takes at most 100 hints")
         try expect(BilingualMerge.taiwanese("在裏麵復習賬號") == "在裡面複習帳號", "Characters should be the ones Taiwan uses")
         try expect(merge.text(chinese: words([("今", 0, 0.2, 1), ("天，", 0.2, 0.4, 1), ("好", 0.4, 0.6, 1)]), english: []) == "今天，好",
                    "Chinese stays as it is")

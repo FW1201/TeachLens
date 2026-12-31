@@ -248,7 +248,10 @@ final class CaptionController: NSObject, NSMenuItemValidation {
     @objc func toggle() {
         if hidden {
             setHidden(false)
-            if !isRunning { start() }
+            if !isRunning, !isStarting {
+                announcesStart = true
+                start()
+            }
         } else if isRunning || isStarting {
             stop()
             GlassToast.shared.show(symbol: "captions.bubble", title: L10n.t("Captions off", "字幕已關閉"), duration: 1.5)
@@ -514,6 +517,7 @@ final class CaptionController: NSObject, NSMenuItemValidation {
             request.requiresOnDeviceRecognition = true
         }
         request.addsPunctuation = true
+        request.contextualStrings = SpokenNames.all
         feed.setRequest(request)
         requestGeneration += 1
         task = recognizer.recognitionTask(with: request, resultHandler: Self.resultHandler(for: self, generation: requestGeneration))

@@ -13,6 +13,76 @@ struct SpokenWord: Equatable, Sendable {
     var middle: TimeInterval { (start + end) / 2 }
 }
 
+/// Names teachers say often. Most are no ordinary words, so the dictionary
+/// doesn't know them and the models split or misspell them.
+enum SpokenNames {
+    static let all = ["Google", "Gmail", "PowerPoint", "YouTube", "Canva", "iPad", "iPhone", "PDF",
+                      "JavaScript", "Instagram", "Facebook", "Moodle", "GitHub"] + ai
+    /// AI companies, models, tools and terms.
+    static let ai = ["AI", "Claude", "Claude Code", "Anthropic", "ChatGPT", "OpenAI", "GPT", "Codex", "Sora",
+                     "Gemini", "Antigravity", "NotebookLM", "Copilot", "Perplexity", "DeepSeek", "Grok", "Llama", "Ollama",
+                     "Mistral", "Qwen", "Midjourney", "Suno", "Hugging Face", "Stable Diffusion",
+                     "LLM", "API", "MCP"]
+
+    /// Names the models hear as several words, or as another one.
+    private static let phrases: [(heard: [String], name: String)] = [
+        (["chat", "gpt"], "ChatGPT"), (["open", "ai"], "OpenAI"), (["notebook", "lm"], "NotebookLM"),
+        (["co", "pilot"], "Copilot"), (["anti", "gravity"], "Antigravity"), (["deep", "seek"], "DeepSeek"),
+        (["mid", "journey"], "Midjourney"), (["git", "hub"], "GitHub"), (["hugging", "face"], "Hugging Face"),
+        (["stable", "diffusion"], "Stable Diffusion"),
+        (["claude", "code"], "Claude Code"), (["cloud", "code"], "Claude Code"), (["quad", "code"], "Claude Code"),
+    ]
+    /// Spellings that are no words and mean one name.
+    private static let misheard = ["clod": "Claude", "claud": "Claude", "clourd": "Claude", "cload": "Claude",
+                                   "clogcode": "Claude Code", "clodcode": "Claude Code", "cloudcode": "Claude Code",
+                                   "claudecode": "Claude Code", "grock": "Grok", "geminar": "Gemini",
+                                   "nobook": "Notebook", "crome": "Chrome"]
+
+    private static let exact: [String: String] = Dictionary(
+        all.map { ($0.lowercased(), $0) }, uniquingKeysWith: { first, _ in first }).merging(misheard) { first, _ in first }
+
+    /// The name written right, when `word` is one, whatever its capitals.
+    static func name(_ word: String) -> String? { exact[word.lowercased()] }
+
+    /// A name `word`, which is in no dictionary, nearly spells.
+    static func near(_ word: String) -> String? {
+        guard word.count >= 5 else { return nil }
+        return all.first { $0.count >= 5 && EnglishSpelling.distance($0, word) <= ($0.count >= 8 ? 2 : 1) }
+    }
+
+    /// Puts names that were heard in pieces back together.
+    static func joined(_ words: [SpokenWord]) -> [SpokenWord] {
+        var result: [SpokenWord] = []
+        var index = 0
+        while index < words.count {
+            let phrase = phrases.first { phrase in
+                index + phrase.heard.count <= words.count && phrase.heard.indices.allSatisfy {
+                    BilingualMerge.bare(words[index + $0].text).lowercased() == phrase.heard[$0]
+                        && ($0 == 0 || words[index + $0].start - words[index + $0 - 1].end < 0.4)
+                }
+            }
+            if let phrase {
+                let parts = words[index..<index + phrase.heard.count]
+                result.append(SpokenWord(text: phrase.name, start: parts.first!.start, end: parts.last!.end,
+                                         confidence: parts.map(\.confidence).max()!))
+                index += parts.count
+            } else {
+                result.append(words[index])
+                index += 1
+            }
+        }
+        return result
+    }
+
+    /// The same for a finished sentence.
+    static func joined(in text: String) -> String {
+        phrases.reduce(text) { text, phrase in
+            text.replacingOccurrences(of: "(?i)(?<![A-Za-z])" + phrase.heard.joined(separator: "[ -]+") + "(?![A-Za-z])",
+                                      with: phrase.name, options: .regularExpression)
+        }
+    }
+}
+
 /// Joins what a Chinese and an English model heard in the same audio. The
 /// Chinese model hears whole mixed sentences but misspells the English words;
 /// the English model spells them, and turns the Chinese into nonsense. So the
@@ -23,7 +93,9 @@ struct BilingualMerge {
     /// The likely spelling of a misspelled word, or the right capitals of a name.
     var correction: (String) -> String?
 
-    func text(chinese: [SpokenWord], english: [SpokenWord]) -> String {
+    func text(chinese: [SpokenWord], english heard: [SpokenWord]) -> String {
+        let english = SpokenNames.joined(heard)
+        var used: Set<TimeInterval> = []
         var result = ""
         var index = 0
         while index < chinese.count {
@@ -42,7 +114,16 @@ struct BilingualMerge {
             let after = index < chinese.count ? chinese[index].start + 0.05 : .infinity
             let from = max(before, span[0].start - 0.4), to = min(after, span[span.count - 1].end + 0.4)
             // A word that reaches far into the Chinese is a Chinese syllable: 是 sounds like "should".
-            let candidates = english.filter { min($0.end, to) - max($0.start, from) >= ($0.end - $0.start) * 0.7 && $0.middle > from && $0.middle < to }
+            // A name is no Chinese syllable, but its time may include the Chinese around it.
+            let length = span[span.count - 1].end - span[0].start
+            let candidates = english.filter { word in
+                let shared = min(word.end, to) - max(word.start, from)
+                if SpokenNames.name(Self.bare(word.text)) != nil {
+                    guard shared >= (word.end - word.start) * 0.7 || shared >= length * 0.5 else { return false }
+                    return shared > 0.1 && used.insert(word.start).inserted
+                }
+                return shared >= (word.end - word.start) * 0.7 && word.middle > from && word.middle < to
+            }
             for word in better(of: span, english: candidates) { Self.append(word, to: &result) }
         }
         // "Meet" after "Google" is heard as a Chinese or English syllable.
@@ -50,8 +131,7 @@ struct BilingualMerge {
             result = result.replacingOccurrences(of: "\\b\(wrong)\\b(?! [A-Za-z])", with: "Google Meet",
                                                  options: .regularExpression)
         }
-        result = result.replacingOccurrences(of: "\\bChat GPT\\b", with: "ChatGPT", options: .regularExpression)
-        return Self.taiwanese(result)
+        return Self.taiwanese(SpokenNames.joined(in: result))
     }
 
     /// The spelling to show for one run of English inside the sentence.
@@ -59,7 +139,14 @@ struct BilingualMerge {
         // "B" in "the answer is B" is a letter, not "be".
         if span.count == 1, Self.bare(span[0].text).count == 1 { return [span[0].text] }
         let from = span[0].start - 0.15, to = span[span.count - 1].end + 0.1
+        // "Claude" is heard as "cloud" by one model and "quad" by the other.
+        let soundsLikeClaude = span.contains { $0.text.lowercased().hasPrefix("cl") }
+        let english = english.map { word in
+            guard soundsLikeClaude, ["quad", "clod", "flawed"].contains(Self.bare(word.text).lowercased()) else { return word }
+            return SpokenWord(text: "Claude", start: word.start, end: word.end, confidence: word.confidence)
+        }
         var heard = english.filter { word in
+            if SpokenNames.name(Self.bare(word.text)) != nil { return word.confidence >= 0.15 }
             // Nobody takes that long for a word: it is Chinese the model gave up on.
             guard word.end - word.start < 1.4 else { return false }
             // Chinese syllables sound like English words; at the edges only a
@@ -77,14 +164,23 @@ struct BilingualMerge {
         }
         while isStray(heard.first) { heard.removeFirst() }
         while isStray(heard.last) { heard.removeLast() }
+        // "Google the Antigravity": the "the" is the start of the name.
+        heard = heard.enumerated().filter { index, word in
+            !(index + 1 < heard.count && word.confidence < 0.7 && small.contains(Self.bare(word.text).lowercased())
+              && SpokenNames.name(Self.bare(heard[index + 1].text)) != nil)
+        }.map(\.element)
         // A word heard for part of the time can't stand in for all of it. The
         // Chinese model counts the silence around a word, so half is enough.
         let spoken = span.reduce(0) { $0 + $1.end - $1.start }
         let covered = heard.reduce(0) { $0 + $1.end - $1.start }
         let completes = heard.count == 1 && span.count == 1 && Self.isAlike(Self.bare(span[0].text), Self.bare(heard[0].text))
         // The Chinese model is surer of its English than it should be.
-        let sure = heard.allSatisfy { $0.confidence >= 0.7 }
-        if covered >= spoken * (sure ? 0.25 : 0.45) || completes, completes || score(heard) > score(span) * 0.55 {
+        let sure = heard.allSatisfy { $0.confidence >= 0.7 || SpokenNames.name(Self.bare($0.text)) != nil }
+        // Unless it is a real word it heard clearly: "code", not "called".
+        let clear = span.allSatisfy { $0.confidence >= 0.7 && isWord(Self.bare($0.text)) }
+        let named = heard.contains { SpokenNames.name(Self.bare($0.text)) != nil }
+        if covered >= spoken * (sure ? 0.25 : 0.45) || completes,
+           completes || score(heard) > score(span) * (named ? 0.4 : clear ? 1 : 0.55) {
             var words = heard.map { word in
                 let bare = Self.bare(word.text)
                 return correction(bare) ?? bare
@@ -103,7 +199,7 @@ struct BilingualMerge {
     /// How sure the model was; a word that doesn't exist counts for little.
     private func score(_ words: [SpokenWord]) -> Double {
         guard !words.isEmpty else { return 0 }
-        return words.reduce(0) { $0 + $1.confidence * (isWord(Self.bare($1.text)) ? 1 : 0.3) } / Double(words.count)
+        return words.reduce(0) { $0 + $1.confidence * (isWord(Self.bare($1.text)) || SpokenNames.name(Self.bare($1.text)) != nil ? 1 : 0.3) } / Double(words.count)
     }
 
     /// `long` starts like `short` and only goes on.
@@ -147,7 +243,7 @@ struct BilingualMerge {
     /// also mixes in characters Taiwan writes otherwise.
     static func taiwanese(_ original: String) -> String {
         var text = original
-        for (wrong, right) in [("裏麵", "裡面"), ("裏", "裡"), ("賬", "帳"), ("復習", "複習")] {
+        for (wrong, right) in [("裏麵", "裡面"), ("裏", "裡"), ("賬", "帳"), ("復習", "複習"), ("寫程序", "寫程式")] {
             text = text.replacingOccurrences(of: wrong, with: right)
         }
         guard text.contains("迴") else { return text }
@@ -180,10 +276,6 @@ final class EnglishSpelling {
         return good
     }
 
-    /// Names teachers say often and that are no ordinary words.
-    private static let names = ["Google", "Gmail", "PowerPoint", "YouTube", "ChatGPT", "Canva", "iPad", "iPhone", "PDF",
-                                "JavaScript", "Instagram", "Facebook", "Moodle"]
-
     func correction(_ word: String) -> String? {
         if let known = corrections[word] { return known }
         let best = findCorrection(word)
@@ -193,11 +285,8 @@ final class EnglishSpelling {
     }
 
     private func findCorrection(_ word: String) -> String? {
-        if word == "Crome" { return "Chrome" }
-        let ordinary = isWord(word.lowercased())
-        if let name = Self.names.first(where: {
-            $0.lowercased() == word.lowercased() || (!ordinary && word.count >= 5 && $0.count >= 5 && Self.distance($0, word) == 1)
-        }) { return name }
+        if let name = SpokenNames.name(word) { return name }
+        if !isWord(word.lowercased()), let name = SpokenNames.near(word) { return name }
         guard !isWord(word), word.count >= 4 else { return nil }
         // "th" and "ph" are heard as "f": "empafize" is "empathize".
         for sound in ["th", "ph"] {
