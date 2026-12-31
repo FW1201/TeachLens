@@ -238,12 +238,21 @@ enum TeachingSelfTests {
         try expect(home.x + GraphicalToolsLayout.width <= screen.maxX && home.y >= screen.minY,
                    "The launcher should dock inside the bottom-right corner")
         let offRight = GraphicalToolsLayout.clampedOrigin(CGPoint(x: 5000, y: -300), in: screen)
-        let inset = GraphicalToolsLayout.edgeInset
-        try expect(offRight.x == screen.maxX - GraphicalToolsLayout.width - inset && offRight.y == screen.minY + inset,
-                   "A launcher dragged off screen should be pulled back inside, clear of the edge")
+        try expect(offRight.x == screen.maxX - GraphicalToolsLayout.width && offRight.y == screen.minY,
+                   "The launcher should reach the corner of the screen and stay inside it")
         let tooHigh = GraphicalToolsLayout.clampedOrigin(CGPoint(x: 100, y: screen.maxY), in: screen)
-        try expect(screen.maxY - tooHigh.y >= GraphicalToolsLayout.minimumRoomAbove,
-                   "The launcher should keep room above it to open the column")
+        try expect(tooHigh.y == screen.maxY - GraphicalToolsLayout.collapsedHeight, "The launcher should reach the top edge")
+        try expect(GraphicalToolsLayout.opensDown(originY: tooHigh.y, in: screen, items: 7, scale: 1)
+                   && !GraphicalToolsLayout.opensDown(originY: home.y, in: screen, items: 7, scale: 1),
+                   "The column should open below a launcher near the top, and above one near the bottom")
+        let below = GraphicalToolsLayout.panelFrame(origin: tooHigh, in: screen, items: 7, scale: 1, open: true, down: true)
+        try expect(below.maxY == screen.maxY && below.minY > screen.minY
+                   && below.height == GraphicalToolsLayout.openHeight(items: 7, scale: 1),
+                   "Opening downward should leave the launcher in place and show the whole column")
+        let second = CGRect(x: 1440, y: 0, width: 1920, height: 1080)
+        try expect(GraphicalToolsLayout.nearest(to: CGPoint(x: 700, y: 2000), in: [second, screen]) == 1
+                   && GraphicalToolsLayout.nearest(to: CGPoint(x: 1500, y: -40), in: [screen, second]) == 1,
+                   "Past an edge the launcher should stay on the nearest screen")
         // On a tall screen the open panel is exactly as tall as its content:
         // launcher + gap + column, with no empty glass.
         let items = ToolbarTool.defaultPinned.count + 1
@@ -276,7 +285,6 @@ enum TeachingSelfTests {
         let leftDocked = CGRect(x: screen.minX + 40, y: home.y, width: GraphicalToolsLayout.width, height: 56)
         let leftGrown = GraphicalToolsLayout.resizedOrigin(from: leftDocked, toScale: ToolbarSize.large.scale, in: screen)
         try expect(leftGrown.x == leftDocked.minX, "A toolbar on the left keeps its left edge when resized")
-        try expect(GraphicalToolsLayout.edgeInset >= 16, "Toolbar keeps at least 16 pt from screen edges")
         let short = CGRect(x: 0, y: 0, width: 800, height: 300)
         let low = GraphicalToolsLayout.clampedOrigin(CGPoint(x: 0, y: 200), in: short)
         let height = GraphicalToolsLayout.expandedHeight(originY: low.y, in: short)

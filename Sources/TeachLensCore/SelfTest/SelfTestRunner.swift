@@ -1021,6 +1021,15 @@ public enum SelfTestRunner {
         let circle = WebcamOverlayController.overlayFrame(area: screen, position: .bottomLeft, size: .small, shape: .circle,
                                                           cameraAspectRatio: 16.0 / 9)
         try expect(circle == CGRect(x: 120, y: 70, width: 288, height: 288), "Unexpected picture frame \(circle)")
+        func dragged(to center: CGPoint, in area: CGRect) -> CGRect {
+            WebcamOverlayController.overlayFrame(area: area, position: .dragged, size: .small, shape: .circle,
+                                                 cameraAspectRatio: 16.0 / 9, center: center)
+        }
+        try expect(dragged(to: CGPoint(x: 1000, y: 600), in: screen) == CGRect(x: 856, y: 456, width: 288, height: 288),
+                   "The picture should be where it was dragged")
+        try expect(dragged(to: CGPoint(x: 2015, y: 1125), in: screen) == CGRect(x: 1732, y: 842, width: 288, height: 288),
+                   "The picture should reach the corner and stay on the screen")
+        try expect(dragged(to: CGPoint(x: 5000, y: 0), in: screen) == circle, "A place outside the recording should become the corner")
         let suite = "TeachLensSelfTest.webcam.\(UUID().uuidString)"
         guard let defaults = UserDefaults(suiteName: suite) else { throw SelfTestError.failure("defaults") }
         defer { defaults.removePersistentDomain(forName: suite) }
